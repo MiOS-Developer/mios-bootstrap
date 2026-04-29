@@ -111,7 +111,7 @@ Located in: `artifacts/ai-rag/`
 
 ### 1. Extract Context Bundle
 ```bash
-cd /home/user/mios/artifacts/ai-rag
+cd /home/mios-user/mios/artifacts/ai-rag
 tar -xzf mios-context-*.tar.gz -C ~/mios-rag
 ```
 
@@ -223,7 +223,7 @@ distance: cosine          # Similarity metric
 
 All AI RAG artifacts are logged to the MiOS-bootstrap repository for distribution:
 
-**Repository:** https://github.com/MiOS-Developer/MiOS-bootstrap  
+**Repository:** https://github.com/MiOS-DEV/MiOS-bootstrap  
 **Artifact Path:** `ai-rag-packages/mios-v0.1.2/`  
 
 ### Logged Artifacts:

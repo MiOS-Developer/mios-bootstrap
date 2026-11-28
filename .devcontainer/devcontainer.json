@@ -218,7 +218,9 @@
           "**/var/log/journal/**": true,
           "**/tmp/**": true,
           "**/.git/objects/**": true
-        }
+        },
+        "dev.containers.dockerPath": "podman",
+        "dev.containers.dockerComposePath": "podman-compose"
       },
       "extensions": [
         "rust-lang.rust-analyzer",

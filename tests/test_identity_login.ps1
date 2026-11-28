@@ -91,6 +91,17 @@ function Invoke-Checks([string]$Build, [string]$Get, [string]$Field) {
               -not $build.Contains('for account in "$DEV_USER" mios')
     Check $locked 'the operator''s credential goes to the MiOS login only, and the mios account''s password is locked at creation and on every realize'
 
+    # The mios service account has no root: no sudoers rule and no wheel membership; the login keeps its own rule.
+    $miosRules = 0
+    foreach ($text in @($build, $getText, $field)) {
+        $miosRules += ([regex]::Matches($text, '(?<![\w-])mios\s+ALL=\(')).Count + (Get-Count $text '-G wheel mios') + (Get-Count $text '> /etc/sudoers.d/10-mios-nopasswd')
+    }
+    $loginRule = (Get-Count $build 'printf ''%s ALL=(ALL) NOPASSWD: ALL\n'' "$DEV_USER" | sudo tee /etc/sudoers.d/00-mios-dev >/dev/null') -eq 1
+    Check ($miosRules -eq 0 -and $loginRule) 'the mios service account gets no sudoers rule and no wheel membership; the drop-in carries the MiOS login''s rule only'
+    $revoked = (Get-Count $build 'if id -nG mios 2>/dev/null | tr '' '' ''\n'' | grep -qx wheel; then') -eq 1 -and (Get-Count $build 'sudo gpasswd -d mios wheel >/dev/null 2>&1') -eq 1 -and
+               (Get-Count $build 'if [[ -e /etc/sudoers.d/10-mios-nopasswd ]]; then') -eq 1 -and (Get-Count $build 'sudo rm -f /etc/sudoers.d/10-mios-nopasswd') -eq 1
+    Check $revoked 'on an existing guest the realize removes mios from wheel (only when it is a member) and a leftover 10-mios-nopasswd, logging each'
+
     # The launcher resolves the login once, then bakes it into every script and shortcut it writes.
     $launcher = (Get-FunctionText $build 'Install-MiosLauncher') -replace "`r`n", "`n"
     $baked = (Get-Count $launcher '$miosLogin = Get-MiosLinuxLogin (Resolve-MiosBuilderDistribution $DevDistro)') -eq 1 -and
@@ -212,6 +223,18 @@ try {
            Edits = @(, @('"$DEV_USER" "$_mios_pw_hash" | sudo chpasswd -e', '"mios" "$_mios_pw_hash" | sudo chpasswd -e')) },
         @{ Name = 'the realize sets a literal password with printf'; Target = 'build'; Expected = 'no installer path sets a literal password: chpasswd only ever takes the operator''s credential'
            Edits = @(, @("_mios_pw='__MIOS_LOGIN_PASSWORD__'", "printf 'user:changeme\n' | sudo chpasswd`n_mios_pw='__MIOS_LOGIN_PASSWORD__'")) },
+        @{ Name = 'the realize grants mios a sudoers rule again'; Target = 'build'; Expected = 'the mios service account gets no sudoers rule and no wheel membership; the drop-in carries the MiOS login''s rule only'
+           Edits = @(, @('printf ''%s ALL=(ALL) NOPASSWD: ALL\n'' "$DEV_USER" |', 'printf ''%s ALL=(ALL) NOPASSWD: ALL\nmios ALL=(ALL) NOPASSWD: ALL\n'' "$DEV_USER" |')) },
+        @{ Name = 'the seed puts mios in wheel again'; Target = 'build'; Expected = 'the mios service account gets no sudoers rule and no wheel membership; the drop-in carries the MiOS login''s rule only'
+           Edits = @(, @('    useradd -m -s /bin/bash mios 2>/dev/null', '    useradd -m -s /bin/bash -G wheel mios 2>/dev/null')) },
+        @{ Name = 'the seed writes 10-mios-nopasswd again'; Target = 'build'; Expected = 'the mios service account gets no sudoers rule and no wheel membership; the drop-in carries the MiOS login''s rule only'
+           Edits = @(, @('        usermod -L mios 2>/dev/null || true', "        usermod -L mios 2>/dev/null || true`n        printf 'x\n' > /etc/sudoers.d/10-mios-nopasswd")) },
+        @{ Name = 'the realize no longer removes mios from wheel'; Target = 'build'; Expected = 'on an existing guest the realize removes mios from wheel (only when it is a member) and a leftover 10-mios-nopasswd, logging each'
+           Edits = @(, @('sudo gpasswd -d mios wheel >/dev/null 2>&1', 'sudo true >/dev/null 2>&1')) },
+        @{ Name = 'the wheel removal runs unconditionally'; Target = 'build'; Expected = 'on an existing guest the realize removes mios from wheel (only when it is a member) and a leftover 10-mios-nopasswd, logging each'
+           Edits = @(, @('grep -qx wheel; then', 'true; then')) },
+        @{ Name = 'the realize keeps a leftover 10-mios-nopasswd'; Target = 'build'; Expected = 'on an existing guest the realize removes mios from wheel (only when it is a member) and a leftover 10-mios-nopasswd, logging each'
+           Edits = @(, @('sudo rm -f /etc/sudoers.d/10-mios-nopasswd', 'sudo true')) },
         @{ Name = 'the field profile body no longer carries the resolver'; Target = 'field'; Expected = 'the field backend''s profile verbs embed and use Get-MiOS.ps1''s Get-MiosLinuxLogin'
            Edits = @(, @("`n`$loginHelperBlock`n`nfunction mios-dev {", "`n`nfunction mios-dev {")) }
     )

@@ -3637,14 +3637,14 @@ sudo tee /etc/mios/hermes/config.local.yaml >/dev/null <<'CFGLOCAL'
 # override to /var/lib/mios/hermes/operator.yaml + adjust the
 # include path.
 backend:
-  base_url: http://localhost:${MIOS_PORTS_LLM_LIGHT:-8450}
+  base_url: http://localhost:${MIOS_PORTS_LLM_LIGHT:-8500}
 auxiliary:
   # LLM Light's OpenAI-compatible surface for compression / summarization /
   # memory flush. Port 8080 was a legacy inference bind -- after the
   # retired-lane purge, 8080 is code-server, so the previous default 8080/v1
   # made Hermes 401 against code-server then fall through to its
   # openrouter auto-detect (which also 401'd without an API key).
-  base_url: http://localhost:${MIOS_PORTS_LLM_LIGHT:-8450}/v1
+  base_url: http://localhost:${MIOS_PORTS_LLM_LIGHT:-8500}/v1
 # tools.web_search is deliberately not overridden: Hermes reaches SearXNG
 # through SEARXNG_URL, projected from mios.toml [ports].searxng, and the
 # Hermes YAML loader does not expand ${...} (see the vendor config.yaml).
@@ -9097,7 +9097,9 @@ Write-Host '  [10/13] Removing Start Menu + Desktop shortcuts...' -ForegroundCol
 )
 `$shortcutDirs = @(`$DESK, `$S,
     'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\MiOS',
+    'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\podman-MiOS-DEV',
     (Join-Path `$env:APPDATA 'Microsoft\Windows\Start Menu\Programs\MiOS'),
+    (Join-Path `$env:APPDATA 'Microsoft\Windows\Start Menu\Programs\podman-MiOS-DEV'),
     (Join-Path `$env:USERPROFILE 'OneDrive\Desktop')
 ) | Where-Object { `$_ -and (Test-Path -LiteralPath `$_) } | Sort-Object -Unique
 foreach (`$dir in `$shortcutDirs) {
@@ -9173,8 +9175,28 @@ try {
         ForEach-Object { try { Stop-Process -Id `$_.ProcessId -Force -ErrorAction SilentlyContinue } catch {} }
 } catch {}
 try {
+    foreach (`$proc in @('MiOS-Wallpaper','MiOS-Wallpaper-Service','MiOS-Launcher','MiOS-iGPU-Server')) {
+        Get-Process -Name `$proc -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    }
+    foreach (`$svc in @('MiOS-Wallpaper-Service','MiOS-iGPU-Server')) {
+        if (Get-Service -Name `$svc -ErrorAction SilentlyContinue) { Stop-Service `$svc -Force -ErrorAction SilentlyContinue; & sc.exe delete `$svc *> `$null }
+    }
     if (Get-Command Unregister-ScheduledTask -ErrorAction SilentlyContinue) {
-        Unregister-ScheduledTask -TaskName 'MiOS-Autostart' -Confirm:`$false -ErrorAction SilentlyContinue
+        foreach (`$tn in @('MiOS-Autostart','MiOS-Resume-Bootstrap','MiOS-WSL-KeepAlive','MiOS-WSL-Session','MiOS-iGPU-Server')) {
+            Unregister-ScheduledTask -TaskName `$tn -Confirm:`$false -ErrorAction SilentlyContinue
+        }
+    }
+    if (Get-Command Remove-NetFirewallRule -ErrorAction SilentlyContinue) {
+        foreach (`$fw in @('MiOS - igpu-llm','MiOS - ai-node','MiOS')) {
+            Remove-NetFirewallRule -DisplayName `$fw -ErrorAction SilentlyContinue
+        }
+    }
+    foreach (`$rk in @('HKLM:\SOFTWARE\MiOS','HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MiOS')) {
+        if (Test-Path -LiteralPath `$rk) { Remove-Item -LiteralPath `$rk -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    if (Test-Path -LiteralPath 'HKCU:\Control Panel\Cursors\Schemes') {
+        (Get-Item -LiteralPath 'HKCU:\Control Panel\Cursors\Schemes').Property | Where-Object { `$_ -like '*Bibata*' -or `$_ -like '*MiOS*' } |
+            ForEach-Object { Remove-ItemProperty -LiteralPath 'HKCU:\Control Panel\Cursors\Schemes' -Name `$_ -Force -ErrorAction SilentlyContinue }
     }
 } catch {}
 try {

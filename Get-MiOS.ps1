@@ -4743,7 +4743,7 @@ function mios-mini {
             } catch {}
         }
         if (`$_distro) {
-            & wsl.exe -d `$_distro --cd / --user (Get-MiosLinuxLogin `$_distro) -- /usr/libexec/mios/mios-dashboard.sh --mini @Args
+            & wsl.exe -d `$_distro --cd / --user (Get-MiosLinuxLogin `$_distro) -- /usr/libexec/mios/mios-dashboard --mini --once @Args
             return
         }
     }
@@ -4949,7 +4949,7 @@ function _MiosResolveStartupVerb {
     return 'mini'
 }
 
-if (-not `$Global:MiosStartupVerbFired -and `$Host.UI.RawUI -and (-not `$env:MIOS_SKIP_MOTD)) {
+if (-not `$Global:MiosStartupVerbFired -and `$Host.UI.RawUI -and (-not `$env:MIOS_SKIP_MOTD) -and (-not [Console]::IsInputRedirected) -and (-not [Console]::IsOutputRedirected)) {
     `$Global:MiosStartupVerbFired = `$true
     `$_startupVerb = _MiosResolveStartupVerb
     if (`$_startupVerb) {
@@ -5010,7 +5010,7 @@ if (-not (Test-Path -LiteralPath $_miosNativeShell)) {
     Write-Host "  [!] MiOS native shell missing at $_miosNativeShell -- finish the MiOS install, then open a new terminal." -ForegroundColor Yellow
 } else {
     . $_miosNativeShell -BinDirectory $_miosNativeBin
-    if (-not $env:MIOS_SKIP_MOTD -and -not $env:MIOS_HOST_TMUX -and -not $env:TMUX -and -not $env:SSH_CONNECTION -and -not [Console]::IsInputRedirected) {
+    if (-not $env:MIOS_SKIP_MOTD -and -not $env:MIOS_HOST_TMUX -and -not $env:TMUX -and -not $env:SSH_CONNECTION -and $env:TERM_PROGRAM -ne 'vscode' -and -not $env:VSCODE_PID -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
         & (Join-Path $_miosNativeBin 'mios-launch.exe') --host-terminal
         if ($LASTEXITCODE -ne 0) { throw "Native MiOS host terminal failed (exit $LASTEXITCODE)" }
         return

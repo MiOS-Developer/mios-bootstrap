@@ -33,12 +33,15 @@ function Log { param([string]$m) try { "$([DateTime]::UtcNow.ToString('o')) $m" 
 
 # --- Config (SSOT): <StateDir>\mios-daemon.json, rendered from mios.toml
 #     [autounattend.daemon] at build. Defaults keep the daemon working without it. -
+$agentPipePort = if ($env:MIOS_PORTS_AGENT_PIPE) { [int]$env:MIOS_PORTS_AGENT_PIPE } else { 8700 }
+$hermesPort    = if ($env:MIOS_PORTS_HERMES)     { [int]$env:MIOS_PORTS_HERMES }     else { 8720 }
+$llmLightPort  = if ($env:MIOS_PORTS_LLM_LIGHT)  { [int]$env:MIOS_PORTS_LLM_LIGHT }  else { 8500 }
 $cfg = [ordered]@{
     tick_seconds       = 60
     update_every_min   = 30
     auto_update        = $true
     distro             = 'MiOS'
-    endpoints          = [ordered]@{ 'agent-pipe' = 'http://localhost:8640/v1/models'; 'hermes' = 'http://localhost:8642/health'; 'llm-light' = 'http://localhost:8450/health' }
+    endpoints          = [ordered]@{ 'agent-pipe' = "http://localhost:$agentPipePort/v1/models"; 'hermes' = "http://localhost:$hermesPort/health"; 'llm-light' = "http://localhost:$llmLightPort/health" }
     repos              = @('C:\mios-bootstrap', 'M:\MiOS\repo\mios', 'M:\MiOS\repo\mios-bootstrap')
 }
 $cfgFile = Join-Path $StateDir 'mios-daemon.json'

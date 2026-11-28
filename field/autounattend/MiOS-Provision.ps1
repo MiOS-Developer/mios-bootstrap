@@ -301,9 +301,10 @@ function Phase-DistroBoot {
     if (-not $distro) { return @{ done = $false; reboot = $false; err = 'no distro to boot' } }
     # Kick systemd + podman.socket; keep the utility VM warm (host-side holder, detached).
     try { Start-Process -FilePath $wsl -ArgumentList @('-d',$distro,'--exec','/bin/sh','-c','command -v systemctl >/dev/null 2>&1 && systemctl start podman.socket 2>/dev/null; systemctl start "mios-*" 2>/dev/null; exit 0') -WindowStyle Hidden | Out-Null } catch {}
-    # Poll systemd readiness + the MiOS endpoint health gate (hermes :8642) up to timeout.
+    # Poll systemd readiness + the MiOS endpoint health gate (hermes) up to timeout.
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $healthUrl = 'http://localhost:8642/health'
+    $hermesPort = if ($env:MIOS_PORTS_HERMES) { [int]$env:MIOS_PORTS_HERMES } else { 8720 }
+    $healthUrl = "http://localhost:$hermesPort/health"
     $ready = $false
     while ($sw.Elapsed.TotalSeconds -lt $phaseTimeout) {
         $sysRun = $false

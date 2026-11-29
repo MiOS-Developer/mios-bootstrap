@@ -422,6 +422,9 @@ stale_fallbacks = []
 # which systemd does not expand; that is a binding-correctness question (shared
 # with llm_heavy in the same unit) this register does not measure.
 unbound = ["field_live_chat"]
+rdp_gnome = 8340     # GNOME remote login over RDP: GNOME Remote Desktop system daemon + GDM, a new headless GNOME session per login ([remote.gnome])
+sunshine = 47989    # Sunshine's base (its `port`, HTTP): Moonlight streams the live console from it; the other ports are [remote.sunshine] offsets
+windows_rdp = 3389     # a Windows host's own RDP listener (Remote Desktop Services), protocol-pinned; [windows.remote]
 
 # ----------------------------------------------------------------------------
 # [ai] -- Local AI surface (Architectural Law 5: UNIFIED-AI-REDIRECTS).

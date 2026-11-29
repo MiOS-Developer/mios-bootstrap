@@ -311,7 +311,7 @@ allow_cockpit          = true   # opens 9090/tcp
 allow_libvirt_bridge   = true   # for VM networking
 loopback = "127.0.0.1"
 bind_all = "0.0.0.0"
-win_tailscale_ip = "100.64.0.118"
+win_tailscale_ip = ""
 
 # [network.vpn] -- mios-vpn-killswitch.service, the nftables VPN kill switch.
 # killswitch is an opt-in. When it is true, from the next boot every egress that is

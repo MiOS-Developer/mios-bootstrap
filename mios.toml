@@ -375,8 +375,8 @@ ceph_dashboard     = 8460     # Ceph dashboard
 radosgw            = 8470     # Ceph RADOS Gateway (S3 object storage)
 rdp                = 8300     # the MiOS (Hyprland) desktop over RDP: xrdp or the native server, [remote.rdp]
 rdp_gnome          = 8340     # GNOME remote login over RDP: GNOME Remote Desktop system daemon + GDM, a new headless GNOME session per login ([remote.gnome])
+vnc                = 8350     # mios-vnc: wayvnc (VeNCrypt TLS / RSA-AES, PAM) into the live MiOS (Hyprland) session on a HEADLESS-* output ([remote.vnc]); opened on the tailnet zone only by mios-vnc-firewall.service
 windows_rdp        = 3389     # a Windows host's own RDP listener (Remote Desktop Services), protocol-pinned; [windows.remote]
-sunshine           = 47989    # Sunshine's base (its `port`, HTTP): Moonlight streams the live console from it; the other ports are [remote.sunshine] offsets
 pgvector           = 8600     # PostgreSQL + pgvector unified agent DB (WS-9, FOSS; sole agent DB since the WS-A3 cutover)
 pgvector_internal  = 5432     # PostgreSQL internal container listening port (upstream standard 5432; host maps 8600->5432)
 llm_light          = 8500    # mios-llm-light: the primary llama.cpp multi-model + KV-paging lane (WS-10, FOSS; served via the upstream llama-swap proxy image)
@@ -413,6 +413,16 @@ field_live_chat  = 8642    # field live chat
 node             = 8650    # mios-node edge daemon
 whisper            = 8178     # mios-whisper: whisper.cpp streaming STT engine (audio band, index 0). Was a DEAD key: mios-whisper.container carried :-8178 with no SSOT row, so nothing could tune or collision-check it.
 piper              = 8179     # mios-piper: Piper streaming TTS engine (audio band, index 1). Was a DEAD key: mios-piper.container carried :-8179 with no SSOT row.
+sunshine_https     = 47984    # mios-sunshine HTTPS: Moonlight pairing + serverinfo over TLS (Sunshine's port - 5; stream band index 0). Tailnet only ([streaming.hosts.mios-sunshine])
+sunshine           = 47989    # mios-sunshine HTTP: Moonlight discovery + serverinfo. Sunshine's own `port`, from which it derives every port of the stream band ([ports.categories.stream]); a Windows host opens the same band from [remote.sunshine] offsets
+sunshine_web       = 47990    # mios-sunshine web UI (pairing PIN, applications; port + 1). Stays LOCAL: never opened on the tailnet
+sunshine_video     = 47998    # mios-sunshine video stream, UDP (port + 9)
+sunshine_control   = 47999    # mios-sunshine control stream, UDP (port + 10)
+sunshine_audio     = 48000    # mios-sunshine audio stream, UDP (port + 11)
+sunshine_rtsp      = 48010    # mios-sunshine RTSP session setup, TCP; Moonlight also probes it over UDP (port + 21)
+steam_stream_udp   = 27031    # Steam Remote Play / Steam Link: first port of Valve's UDP stream range (27031 up to steam_remote_play). Valve-pinned
+steam_remote_play  = 27036    # Steam Remote Play discovery (UDP) and control (TCP); the top of the UDP stream range. Valve-pinned
+steam_stream_tcp   = 27037    # Steam Remote Play streaming, TCP. Valve-pinned
 
 # Files pairing a MIOS_PORT_* name with a literal that disagrees with this table.
 # SHRINK-ONLY (gate: check_port_fallbacks), and currently EMPTY -- a new entry

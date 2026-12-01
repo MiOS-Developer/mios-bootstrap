@@ -93,8 +93,11 @@
 !etc/**
 !usr/
 !usr/**
+# var/ carries no committed state: runtime data is generated on the host (Law 2), so only
+# directory placeholders are tracked here.
 !var/
-!var/**
+!var/**/
+!var/**/.gitkeep
 
 # profile/ -- bootstrap profile staging area (Phase-3 contributor: writes
 # ~/.config/mios/{profile.toml,system-prompt.md} per-user from these)

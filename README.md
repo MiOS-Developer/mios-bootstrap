@@ -1,5 +1,5 @@
 <!-- AI-hint: Entry point for the MiOS installation workflow; defines the interactive bootstrap that turns a bare Windows/Fedora host into a deployed MiOS image, the three-layer user-editable profile model, and the system-wide config + RAG knowledge it seeds. MiOS is an immutable bootc/OCI Fedora workstation that is also a local agentic AI OS; this repo is its front door and user-editable layer.
-     AI-related: /usr/share/mios/profile.toml, /etc/mios/ai/system-prompt.md, /usr/libexec/mios/mios-build-driver, /etc/mios/install.env, /etc/mios/profile.toml, mios-build-driver, mios-bootstrap, mios-dev, mios-build, mios-llm-light, localhost:8080 -->
+     AI-related: /usr/share/mios/profile.toml, /etc/mios/ai/system-prompt.md, /usr/libexec/mios/mios-build-driver, /etc/mios/install.env, /etc/mios/profile.toml, mios-build-driver, mios-bootstrap, mios-dev, mios-build, mios-llm-light, MIOS_AI_ENDPOINT -->
 # mios-bootstrap
 
 Interactive installer for MiOS, and the user-editable layer of its
@@ -172,14 +172,14 @@ exit 0
 |---|---|---|
 | `FEDORA_DEVCONTAINER_REPO` | `https://github.com/mios-dev/MiOS` | Projection mode: the session's Fedora userspace is this repo's devcontainer, built unedited, so it is the one MiOS dev image. Unset, the script builds a generic Fedora image instead. |
 | `FEDORA_DEVCONTAINER_FILE` | `.devcontainer/Containerfile` | The Containerfile inside that repo. This is the default; setting it keeps the environment a complete record. |
-| `MIOS_AI_ENDPOINT` | `http://localhost:8700/v1` | OpenAI-compatible AI endpoint (Law 5) used by any OpenAI-API-compatible CLI client inside the devcontainer. |
+| `MIOS_AI_ENDPOINT` | `http://localhost:8700/v1` | OpenAI-compatible AI endpoint (Law 5) used by any OpenAI-API-compatible CLI client inside the devcontainer / MiOS-DEV (`ports.agent_pipe = 8700`, matching `.devcontainer/devcontainer.json`; distinct from the bootstrap/field `[ai].endpoint` default `http://localhost:8642/v1`, `ports.field_live_chat = 8642`). |
 
 Optional, same place:
 
 | Variable | Default | What it does |
 |---|---|---|
 | `FEDORA_RUNTIME` | `auto` | `auto`, `podman` or `docker`. MiOS is Podman-native: `auto` takes podman when it is installed and Docker only where it is the sole runtime, which is this cloud VM. An explicit runtime that is missing logs an error and builds nothing. |
-| `FEDORA_SETUP_BUDGET_S` | `0` (never) | Defers the devcontainer lifecycle prebuild (`miosd`, the root overlay, `/opt/mios/bin`) once this many seconds of the setup have elapsed, so a slow run stays inside the platform's roughly 5-minute snapshot budget. A deferred prebuild is applied later, inside a session, with `bash /opt/dev-loop-fedora/cloud-fedora-setup.sh --lifecycle`. A full run measured 452 s; start with `240` if the environment cache stops building. |
+| `FEDORA_SETUP_BUDGET_S` | `0` (never) | Defers the devcontainer lifecycle prebuild (`miosd`, the root overlay, `/opt/mios/bin`) once this many seconds of the setup have elapsed, so a slow run stays inside the platform's roughly 5-minute snapshot budget. A deferred prebuild is applied later, inside a session, with `bash /opt/dev-loop/skills/dev-loop/scripts/env/cloud-fedora-setup.sh --lifecycle`. A full run measured 452 s; start with `240` if the environment cache stops building. |
 | `FEDORA_DEVCONTAINER_REF` | the repo's default branch | Branch or tag of the repo to clone. |
 | `FEDORA_EXEC_USER` | `root` | The user container commands run as. The image's own account (MiOS: `[identity].username`, `user`) matches the devcontainer's. |
 | `FEDORA_PROVISION_HOST` | `1` | `0` skips provisioning the host VM tooling, which otherwise runs first. |
@@ -244,7 +244,7 @@ UNIFIED-AI-REDIRECTS) that every agent, tool, and editor on a deployed
 host resolves to via `MIOS_AI_ENDPOINT`. It fronts the local inference
 lanes — the primary `mios-llm-light` lane (llama.cpp behind the
 [llama-swap](https://github.com/mostlygeek/llama-swap) proxy image on
-`:11450`, serving the everyday models *and* embeddings) plus the gated
+port key `llm_light` (`:8500`; Windows host `win_llm_light = 11450`), serving the everyday models *and* embeddings) plus the gated
 heavy GPU lanes — so the URL stays stable while the engine behind it can
 change. No vendor-cloud URLs ever appear; the lanes speak the
 OpenAI/Ollama-compatible API, which is the only addressable contract.

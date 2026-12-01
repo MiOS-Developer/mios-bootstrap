@@ -19,7 +19,7 @@ laid out across two repos, how the installer turns those repos into the image
 and deploys it, and how the layered overrides decide which profile, AI config,
 and system prompt actually win at runtime. It is the installer's companion to
 the system-level layout in
-[`usr/share/doc/mios/concepts/architecture.md`](../../mios/concepts/architecture.md).
+`/usr/share/doc/mios/concepts/architecture.md` (in `mios.git`).
 Its audience is anyone running or extending the installer and reasoning about
 "which file beats which."
 
@@ -40,8 +40,8 @@ bake into the same image.
 
 | Layer | Repo | Key paths |
 |---|---|---|
-| Build / system | `mios.git` | `/Containerfile`, `/automation/`, `/usr/lib/`, `/usr/share/doc/mios/reference/PACKAGES.md` |
-| User / AI | `mios-bootstrap.git` | `/install.sh`, `/install.ps1`, `/usr/share/mios/ai/`, `/etc/mios/`, `/etc/skel/` |
+| Build / system | `mios.git` | `/Containerfile`, `/automation/`, `/usr/lib/`, `/usr/share/mios/ai/`, `/etc/skel/`, `/usr/share/doc/mios/reference/PACKAGES.md` |
+| User / AI | `mios-bootstrap.git` | `/install.sh`, `/install.ps1`, `/etc/mios/ai/system-prompt.md`, `/etc/mios/profile.toml`, `/usr/share/mios/knowledge/` |
 
 ## Install entry points
 
@@ -81,22 +81,23 @@ defaults that operators override without ever editing the image.
 ## AI file locations (flat structure, OpenAI-compatible)
 
 The AI layer is the "agentic OS" half of MiOS. These files are the *contract*
-the local agent stack runs against — the canonical system prompt, the model and
-MCP-server catalogs, and the host-local inference config — all owned by
-`mios-bootstrap.git` and all resolved through `MIOS_AI_ENDPOINT` (Architectural
-Law 5: every agent and tool targets the one local endpoint, no vendor-hardcoded
-URLs).
+the local agent stack runs against — the canonical system prompt (`/usr/share/mios/ai/system.md`),
+the model and MCP-server catalogs, and the host-local inference config (owned by `mios.git`),
+alongside the host prompt override `system-prompt.md` (`/etc/mios/ai/system-prompt.md`) and
+RAG knowledge graphs (`/usr/share/mios/knowledge/`) owned by `mios-bootstrap.git`, all resolved
+through `MIOS_AI_ENDPOINT` (Architectural Law 5: every agent and tool targets the one local
+endpoint, no vendor-hardcoded URLs).
 
 | File | Purpose |
 |---|---|
-| `/usr/share/mios/ai/system.md` | Canonical agent system prompt (day-zero ready) |
-| `/usr/share/mios/ai/v1/models.json` | OpenAI `/v1/models` format local model catalog |
-| `/usr/share/mios/ai/v1/mcp.json` | MCP server registry |
-| `/etc/mios/ai/config.json` | Host-local inference config (base_url, models) |
-| `/etc/mios/ai/system-prompt.md` | Host-local system prompt override |
-| `/etc/skel/.config/mios/system-prompt.md` | Per-user prompt override template (seeded on first login) |
+| `/usr/share/mios/ai/system.md` | Canonical agent system prompt (day-zero ready, `mios.git`) |
+| `/usr/share/mios/ai/v1/models.json` | OpenAI `/v1/models` format local model catalog (`mios.git`) |
+| `/usr/share/mios/ai/v1/mcp.json` | MCP server registry (`mios.git`) |
+| `/etc/mios/ai/config.json` | Host-local inference config (`base_url`, models, `mios.git`) |
+| `/etc/mios/ai/system-prompt.md` | Host-local system prompt override (`mios-bootstrap.git` `system-prompt.md`) |
+| `/etc/skel/.config/mios/system-prompt.md` | Per-user prompt override template (seeded on first login, `mios.git`) |
 | `/var/lib/mios/ai/memory/` | AI episodic journal (JSONL) — runtime, not committed |
-| `/usr/share/mios/knowledge/` | RAG knowledge graphs |
+| `/usr/share/mios/knowledge/` | RAG knowledge graphs (`mios-bootstrap.git`) |
 
 **System prompt resolution** (same higher-wins shape as the profile):
 `$MIOS_AI_SYSTEM_PROMPT` → `~/.config/mios/system-prompt.md` →
@@ -107,31 +108,30 @@ URLs).
 The config above points the agent stack at the local inference plane that the
 image ships. Named by *function*, not by upstream tool:
 
-- **`mios-llm-light` (`:11450`)** — the **primary** lane: a `llama.cpp`
+- **`mios-llm-light` (port key `llm_light`, `:8500`)** — the **primary** lane: a `llama.cpp`
   multi-model server fronted by the upstream
   [llama-swap](https://github.com/mostlygeek/llama-swap) proxy image. It
   auto-swaps the everyday chat/reasoning models behind one endpoint, KV-pages
   each conversation to disk, **and** serves embeddings (`nomic-embed-text`,
   OpenAI-compatible `/v1/embeddings`) plus the `mios-opencode` coder model. Its
-  model map is
-  [`/usr/share/mios/llamacpp/llama-swap.yaml`](../../../mios/llamacpp/llama-swap.yaml).
-- **`mios-llm-heavy` (`:11441`, served-name `mios-heavy`)** — the heavy GPU lane
-  (SGLang), gated off by default on VRAM grounds.
-- **`mios-llm-heavy-alt`** — the alternate heavy lane (vLLM), likewise gated.
+  model map is `/usr/share/mios/llamacpp/llama-swap.yaml` (in `mios.git`).
+- **`mios-llm-heavy` (port key `llm_heavy`, `:8520`, served-name `mios-heavy`)** — the heavy GPU lane
+  (vLLM / SGLang), gated off by default on VRAM grounds.
+- **`mios-llm-heavy-alt`** — the alternate heavy lane, likewise gated.
 - **`mios-llm-worker@`** — single-model swarm workers for fan-out.
 
 These engines speak the OpenAI/Ollama-compatible API (a legitimate *upstream
-API-compat reference* — the live MiOS inference backend is `llama.cpp`/SGLang/
-vLLM, not Ollama). Front-ends (Open WebUI, the chat gateways, the `mios` CLI)
-reach the brain through the **agent-pipe** orchestrator (`:8640`), which refines
-and fans requests across a council/swarm; **MiOS-Hermes** (`:8642`) is the
-OpenAI-compatible agent gateway and tool-loop; a **prefilter** (`:8641`) injects
+API-compat reference* — the live MiOS inference backend is `llama.cpp`/vLLM/
+SGLang, not Ollama). Front-ends (Open WebUI, the chat gateways, the `mios` CLI)
+reach the brain through the **agent-pipe** orchestrator (port key `agent_pipe`, `:8700`), which refines
+and fans requests across a council/swarm; **MiOS-Hermes** (port key `hermes`, `:8720`) is the
+OpenAI-compatible agent gateway and tool-loop; a **prefilter** (port key `prefilter`) injects
 fan-out hints. The unified agent datastore is **PostgreSQL + pgvector**
-(`mios-pgvector`, `:5432`) — agent memory, events, tool calls, sessions, skills,
+(`mios-pgvector`, port key `pgvector`, `:8600`; container `:5432`) — agent memory, events, tool calls, sessions, skills,
 scratch, and a `knowledge` table with vector recall (embedded by
 `nomic-embed-text` from `mios-llm-light`). `web_search` is backed by a local
-**SearXNG** (`:8888`), and the coder peer is served via the **opencode-gateway**
-(`:8633`). Agents call tools over **MCP** and reach peer agents over **A2A**.
+**SearXNG** (port key `searxng`, `:8800`), and the coder peer is served via the **opencode-gateway**
+(port key `opencode_gateway`, `:8780`). Agents call tools over **MCP** and reach peer agents over **A2A**.
 
 The shape to remember: **inference lanes → agent-pipe/Hermes orchestration →
 pgvector memory → MCP/A2A**, all behind `MIOS_AI_ENDPOINT`. The files in the

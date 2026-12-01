@@ -144,18 +144,18 @@ The installer:
    uid ≥ 1000 home from `/etc/skel/.config/mios/`.
 5. **Phase-4** -- reboot prompt.
 
-### Hosted cloud dev session (Claude Code cloud environment)
+### Hosted cloud dev session (devcontainer)
 
-To work on this repo from a hosted cloud session: the VM is a fixed Ubuntu image, and MiOS's one dev image (`MiOS/.devcontainer/Containerfile`, the same one this repo's devcontainer builds) runs inside it, so the session matches the devcontainer. Create the environment once (claude.ai/code, the cloud icon above the message box, **Add cloud environment**), paste the script below into **Setup script**, add the variables, and tick it as the default. The platform runs the script, snapshots the disk, and every later session starts from that snapshot.
+To work on this repo from a hosted cloud devcontainer session: the host VM is a fixed Ubuntu image, and MiOS's one dev image (`MiOS/.devcontainer/Containerfile`, the same one `.devcontainer/devcontainer.json` builds) runs inside it, so the session matches the local devcontainer. Create the cloud devcontainer environment once, paste the setup script below into **Setup script**, configure the environment variables, and mark it as the default. The platform runs the script, snapshots the disk, and every later session starts from that snapshot.
 
-**Setup script.** It clones the dev-loop plugin to `/opt/dev-loop` and hands off to its `cloud-fedora-setup.sh`. All the logic lives in that clone, so this text never needs editing, and it always exits 0 because a failing setup script fails every session:
+**Setup script.** It clones the dev-loop plugin to `/opt/dev-loop` and hands off to `cloud-fedora-setup.sh`. All the logic lives in that clone, so this text stays minimal, and it exits 0 so snapshot provisioning completes cleanly:
 
 ```bash
 #!/bin/bash
-# MiOS Fedora dev environment + the dev-loop plugin (/dev-loop:*) in every session.
+# MiOS Fedora devcontainer environment + the dev-loop plugin in every session.
 export FEDORA_DEVCONTAINER_REPO=https://github.com/mios-dev/MiOS
 export FEDORA_DEVCONTAINER_FILE=.devcontainer/Containerfile
-# dev-loop plugin checkout; loaded by CLAUDE_CODE_PLUGIN_DIRS=/opt/dev-loop
+# dev-loop plugin checkout at /opt/dev-loop
 if [ -d /opt/dev-loop/.git ]; then
   git -C /opt/dev-loop pull -q --ff-only || true
 else
@@ -166,13 +166,13 @@ fi
 exit 0
 ```
 
-**Environment variables**, set in the same dialog:
+**Environment variables**, set in the devcontainer environment configuration:
 
 | Variable | Value | What it does |
 |---|---|---|
 | `FEDORA_DEVCONTAINER_REPO` | `https://github.com/mios-dev/MiOS` | Projection mode: the session's Fedora userspace is this repo's devcontainer, built unedited, so it is the one MiOS dev image. Unset, the script builds a generic Fedora image instead. |
 | `FEDORA_DEVCONTAINER_FILE` | `.devcontainer/Containerfile` | The Containerfile inside that repo. This is the default; setting it keeps the environment a complete record. |
-| `CLAUDE_CODE_PLUGIN_DIRS` | `/opt/dev-loop` | Loads the dev-loop plugin in every session, whatever repo it opens: the `/dev-loop:*` commands, hooks and agents. A cloud session loads plugins no other way. |
+| `MIOS_AI_ENDPOINT` | `http://localhost:8700/v1` | OpenAI-compatible AI endpoint (Law 5) used by any OpenAI-API-compatible CLI client inside the devcontainer. |
 
 Optional, same place:
 
@@ -182,10 +182,10 @@ Optional, same place:
 | `FEDORA_SETUP_BUDGET_S` | `0` (never) | Defers the devcontainer lifecycle prebuild (`miosd`, the root overlay, `/opt/mios/bin`) once this many seconds of the setup have elapsed, so a slow run stays inside the platform's roughly 5-minute snapshot budget. A deferred prebuild is applied later, inside a session, with `bash /opt/dev-loop-fedora/cloud-fedora-setup.sh --lifecycle`. A full run measured 452 s; start with `240` if the environment cache stops building. |
 | `FEDORA_DEVCONTAINER_REF` | the repo's default branch | Branch or tag of the repo to clone. |
 | `FEDORA_EXEC_USER` | `root` | The user container commands run as. The image's own account (MiOS: `[identity].username`, `user`) matches the devcontainer's. |
-| `FEDORA_PROVISION_HOST` | `1` | `0` skips provisioning the VM itself (`agy`, keyring, headless grants, dev-loop skill), which otherwise runs first. |
+| `FEDORA_PROVISION_HOST` | `1` | `0` skips provisioning the host VM tooling, which otherwise runs first. |
 | `FEDORA_REBUILD` | `0` | `1` forces an image rebuild even when one is cached. |
 
-What every session then has: `mios-dev <cmd>` and `fedora <cmd>` run inside the Fedora image at the same path as on the host; `agy`, `claude`, `gemini` and `copilot` on the host and in the image; the `/dev-loop:*` commands. Sign in to `agy` once per container: `bash /opt/dev-loop/skills/dev-loop/scripts/env/agy-login.sh` prints the URL, then the same command with `--code '<code>'` finishes. The script and every variable are owned by [-dev-loop](https://github.com/mios-dev/-dev-loop) (`skills/dev-loop/references/environment.md`); this copy is for the operator creating the environment.
+What every session then has: `mios-dev <cmd>` and `fedora <cmd>` run inside the Fedora image at the same path as on the host, along with OpenAI-compatible CLI tools configured for `MIOS_AI_ENDPOINT` and the dev-loop workflow scripts under `/opt/dev-loop`. The script and every variable are owned by [-dev-loop](https://github.com/mios-dev/-dev-loop) (`skills/dev-loop/references/environment.md`); this copy is for the operator creating the environment.
 
 ## Offline / Air-Gapped and Proxy Support
 

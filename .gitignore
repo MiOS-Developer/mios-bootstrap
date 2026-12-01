@@ -75,12 +75,6 @@
 !.devcontainer/
 !.devcontainer/**
 
-# Agent identity dotfiles -- mirror MiOS so Cline/Cursor/Codex etc. resolve
-# the same canonical system prompt (/usr/share/mios/ai/system.md) regardless
-# of which repo they were invoked from.
-!.clinerules
-!.cursorrules
-
 # Documentation (user-facing). The substantive bootstrap docs live under
 # usr/share/doc/mios-bootstrap/ now; the cascade `!usr/` whitelist below
 # tracks them automatically. Only the LLM-discovery file stays at root.

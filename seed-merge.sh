@@ -19,7 +19,7 @@
 #   - bootstrap's root-level entry points (mios.toml, install.{sh,ps1},
 #                                       bootstrap.{sh,ps1}, build-mios.sh, ...)
 # baked in. The root agent files (CLAUDE.md, AGENTS.md, GEMINI.md,
-# .cursorrules, system-prompt.md, llms.txt) are NOT overlaid: the image
+# system-prompt.md, llms.txt) are NOT overlaid: the image
 # carries mios.git's, the same ones the CI image ships (Law 15, one owner
 # per file). Bootstrap's copies describe this repo, not the deployed OS. Every deploy shape (raw, vhdx, qcow2, ISO, WSL2 distro,
 # Podman-WSL OCI host) lands the same content because they're produced

@@ -34,7 +34,7 @@
       "area": "build",
       "severity": "silent-failure",
       "summary": "DNF4 install_weakdeps option is silently ignored by DNF5; correct DNF5 form is install_weak_deps (underscore)",
-      "workaround": "All automation scripts use install_weak_deps=False. Enforced in system.md hard rules and .cursorrules.",
+      "workaround": "All automation scripts use install_weak_deps=False. Enforced in system.md hard rules and AGENTS.md.",
       "status": "active-workaround"
     },
     {

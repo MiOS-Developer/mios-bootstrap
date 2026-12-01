@@ -21,8 +21,8 @@
     Idempotent + non-destructive: bootstrap files OVERLAY onto mios.git.
     Each path has one owner (Law 15): a path both repos track is a byte
     mirror of mios.git's, or it is left out of the overlay -- the root
-    agent files (CLAUDE.md, AGENTS.md, GEMINI.md, .cursorrules,
-    system-prompt.md, llms.txt) and build-mios.ps1 stay mios.git's.
+    agent files (CLAUDE.md, AGENTS.md, GEMINI.md, system-prompt.md,
+    llms.txt) and build-mios.ps1 stay mios.git's.
     Re-running produces no diff.
 
 .PARAMETER MiosDir

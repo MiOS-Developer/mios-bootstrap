@@ -252,7 +252,7 @@ host_address_loopback = true
 [bootstrap.dev_vm]
 minimum_cpus = 4
 '@
-        $global:WslExpectedScope = @('100.64.0.124/32', '100.64.0.0/10', '172.24.160.0/20', '192.168.1.0/24', '2001:db8:1::/64', 'fd7a:115c:a1e0::/48')
+        $global:WslExpectedScope = @('100.64.0.0/10', '100.64.0.124/32', '172.24.160.0/20', '192.168.1.0/24', '2001:db8:1::/64', 'fd7a:115c:a1e0::/48')
 
         function global:Resolve-MiosTomlText { return $global:FwFixture.Operator }
         function global:Resolve-MiosVendorTomlText { return $global:FwFixture.Vendor }
@@ -489,7 +489,7 @@ minimum_cpus = 4
         It 'is idempotent when Windows reads addresses back in mask form' {
             $null = Invoke-Sync
             foreach ($r in Get-ServiceRules) {
-                $r.RemoteAddresses = @('100.64.0.124', '100.64.0.0/255.192.0.0', '172.24.160.0/255.255.240.0', '192.168.1.0/255.255.255.0',
+                $r.RemoteAddresses = @('100.64.0.0/255.192.0.0', '100.64.0.124', '172.24.160.0/255.255.240.0', '192.168.1.0/255.255.255.0',
                     '2001:db8:1::/64', 'fd7a:115c:a1e0::/48')
                 $r.Profiles = 'Private, Domain'
             }

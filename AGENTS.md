@@ -5,8 +5,8 @@
 > Canonical agent entry point for `mios-bootstrap.git` — the interactive
 > installer + user-editable layer for MiOS. Follows the [agents.md][1]
 > standard and is the SSOT for any agent CLI that arrives at this repo.
-> Per-tool stubs (`CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.clinerules`,
-> `system-prompt.md`) are thin redirectors that defer here.
+> Per-tool stubs (`CLAUDE.md`, `GEMINI.md`, `system-prompt.md`) are thin
+> redirectors that defer here.
 >
 > **Strict OpenAI API standards and patterns ONLY.** Every interface is
 > OpenAI-API-compatible verb-for-verb. No vendor-native protocols, no
@@ -178,7 +178,7 @@ layered overlay.
 ## 4-8. Installation, Day-0/N, Build Phases, & Artifact Matrix
 
 Detailed installation processes, bootstrap build phases, terminal profile setups, self-development loops, and artifact matrix specifications have been moved to the companion guide:
-- See [bootstrap_install.md](file:///usr/share/doc/mios/guides/bootstrap_install.md) for full setup instructions.
+- See [bootstrap_install.md](usr/share/doc/mios-bootstrap/guides/bootstrap_install.md) for full setup instructions.
 
 
 ## 9. MiOS-DEV ≡ MiOS
@@ -190,15 +190,15 @@ self-development workflow have the full runtime surface available.
 Representative Quadlet units under `usr/share/containers/systemd/`:
 
 * `mios-llm-light` — the **primary** local inference lane (llama.cpp behind
-  the `llama-swap` proxy image, `:11450`; also serves embeddings via
+  the `llama-swap` proxy image, port key `llm_light`, `:8500`; also serves embeddings via
   `nomic-embed-text`)
-* `mios-llm-heavy` / `mios-llm-heavy-alt` — gated heavy GPU lanes (SGLang on
-  `:11441` served-name `mios-heavy`; vLLM alternate). Off by default on VRAM
+* `mios-llm-heavy` / `mios-llm-heavy-alt` — gated heavy GPU lanes (vLLM or
+  SGLang on port key `llm_heavy`, `:8520`, served-name `mios-heavy`). Off by default on VRAM
   grounds
 * `mios-pgvector` — PostgreSQL + pgvector, the unified agent datastore
-  (`:5432`)
-* `mios-open-webui` — Open WebUI browser front-end (`:3030`)
-* `mios-searxng` — SearXNG metasearch backing `web_search` (`:8888`)
+  (port key `pgvector`, `:8600`; container `:5432`)
+* `mios-open-webui` — Open WebUI browser front-end (port key `open_webui`, `:8200`)
+* `mios-searxng` — SearXNG metasearch backing `web_search` (port key `searxng`, `:8800`)
 * `mios-guacamole` (with `mios-guacd`, `mios-guacamole-postgres`) — browser
   desktop
 * `mios-forge` / `mios-forgejo-runner` — local git forge + CI runner
@@ -207,8 +207,8 @@ Representative Quadlet units under `usr/share/containers/systemd/`:
   cluster path
 * (every Quadlet under `usr/share/containers/systemd/`)
 
-The MiOS-Hermes gateway (`:8642`), the agent-pipe orchestrator (`:8640`), the
-delegation prefilter (`:8641`), and the opencode `/v1` gateway (`:8633`) run as
+The MiOS-Hermes gateway (port key `hermes`, `:8720`), the agent-pipe orchestrator (port key `agent_pipe`, `:8700`), the
+delegation prefilter (port key `prefilter`), and the opencode `/v1` gateway (port key `opencode_gateway`, `:8780`) run as
 service units alongside these containers (see §11). MiOS-DEV needs the `mios`
 user appended (uid 1000, the same login user the production image ships) so the
 same per-user configs and rootless podman behaviors carry across.
@@ -238,25 +238,25 @@ talk to the same local brain with no vendor lock-in.
 Behind that one endpoint is the local agent stack (verify ports against the
 units / `mios.toml`):
 
-* **agent-pipe** (`:8640`) — standalone orchestrator: router + refine +
+* **agent-pipe** (port key `agent_pipe`, `:8700`) — standalone orchestrator: router + refine +
   council/swarm fan-out + critic/polish; fronts Hermes for every gateway.
-* **MiOS-Hermes** (`:8642`) — OpenAI-compatible agent gateway: sessions,
+* **MiOS-Hermes** (port key `hermes`, `:8720`) — OpenAI-compatible agent gateway: sessions,
   tool-loop, skills, browser/CDP control.
-* **prefilter** (`:8641`) — injects fan-out hints on decomposable prompts,
+* **prefilter** (port key `prefilter`) — injects fan-out hints on decomposable prompts,
   forwards to Hermes.
-* **mios-llm-light** (`:11450`) — **primary** inference lane: llama.cpp behind
+* **mios-llm-light** (port key `llm_light`, `:8500`) — **primary** inference lane: llama.cpp behind
   the upstream `llama-swap` proxy image (`ghcr.io/mostlygeek/llama-swap`),
   multi-model auto-swap + KV-cache paging; serves everyday models, the
   `mios-opencode` coder model, **and embeddings** (`nomic-embed-text`,
   OpenAI-compat `/v1/embeddings`). Model map:
   `usr/share/mios/llamacpp/llama-swap.yaml`.
-* **mios-llm-heavy** (`:11441`, served-name `mios-heavy`) / **mios-llm-heavy-alt**
-  — gated heavy GPU lanes (SGLang / vLLM), off by default on VRAM grounds.
-* **opencode-gateway** (`:8633`) — opencode → OpenAI `/v1` shim; a real `/v1`
+* **mios-llm-heavy** (port key `llm_heavy`, `:8520`, served-name `mios-heavy`) / **mios-llm-heavy-alt**
+  — gated heavy GPU lanes (vLLM / SGLang), off by default on VRAM grounds.
+* **opencode-gateway** (port key `opencode_gateway`, `:8780`) — opencode → OpenAI `/v1` shim; a real `/v1`
   council peer (loopback).
-* **OWUI** (`:3030`) — Open WebUI front-end; **SearXNG** (`:8888`) backs
+* **OWUI** (port key `open_webui`, `:8200`) — Open WebUI front-end; **SearXNG** (port key `searxng`, `:8800`) backs
   `web_search`.
-* **pgvector** (`:5432`) — PostgreSQL + pgvector, the unified agent datastore
+* **pgvector** (port key `pgvector`, `:8600`; container `:5432`) — PostgreSQL + pgvector, the unified agent datastore
   (agent memory, events, tool calls, sessions, skills, scratch, knowledge with
   vector recall, …).
 
@@ -268,7 +268,7 @@ pgvector memory → MCP (tools) / A2A (agents)**, all behind `MIOS_AI_ENDPOINT`.
 
 ## 12. Setup commands
 
-See [bootstrap_install.md](file:///usr/share/doc/mios/guides/bootstrap_install.md) for Windows and Linux setup/bootstrap command references.
+See [bootstrap_install.md](usr/share/doc/mios-bootstrap/guides/bootstrap_install.md) for Windows and Linux setup/bootstrap command references.
 
 ## 13. Operating rules for agents
 
@@ -338,12 +338,12 @@ Anything persisted to `/var/lib/mios/ai/memory/` or
   returned one in a previous turn, redact it before saving.
 
 > The durable agent datastore is **PostgreSQL + pgvector** (`mios-pgvector`,
-> `:5432`) — these on-disk paths are the lightweight episodic/scratch journals,
+> port key `pgvector`, `:8600`; container `:5432`) — these on-disk paths are the lightweight episodic/scratch journals,
 > not the primary store.
 
 ## 15-16. File layouts & Persistent paths
 
-See [bootstrap_install.md](file:///usr/share/doc/mios/guides/bootstrap_install.md) for full descriptions of file mappings in this repo and paths persisted on a deployed host.
+See [bootstrap_install.md](usr/share/doc/mios-bootstrap/guides/bootstrap_install.md) for full descriptions of file mappings in this repo and paths persisted on a deployed host.
 
 ## 17. Failure mode
 

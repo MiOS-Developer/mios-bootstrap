@@ -4,6 +4,7 @@
 # PowerShell files keep CRLF for Windows-native compatibility.
 * text=auto eol=lf
 *.ps1 text eol=crlf
+*.psm1 text eol=crlf
 *.bat text eol=crlf
 *.cmd text eol=crlf
 *.md text eol=lf

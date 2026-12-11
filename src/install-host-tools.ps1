@@ -1,6 +1,6 @@
 # AI-hint: Powershell script to install Windows host CLI tools (e.g., pwsh, ripgrep, fzf) via winget (with checksum retry fallback) or direct GitHub downloads based on mios.toml definitions to prepare the host environment for MiOS terminal operations.
 # AI-related: mios-bootstrap, mios-seed, localhost:3030
-# AI-functions: Install-MiosWindowsTools, Configure-MiosBrowserAI
+# AI-functions: Install-MiosWindowsTools, Configure-MiosBrowserAI, Find-MiosZenInstallDir, Install-MiosZenChrome
 #Requires -Version 5.1
 # install-host-tools.ps1 -- Windows host CLI tool installation.
 #
@@ -13,7 +13,9 @@
 # heuristics don't combine multiple flag patterns the way a 500KB
 # monolith did (operator's 17:01 / 17:09 installs both AMSI-blocked).
 #
-# Defines: Install-MiosWindowsTools
+# Defines: Install-MiosWindowsTools, Configure-MiosBrowserAI and its Zen helpers
+# (Get-MiosZenRegistryInstallDirs, Find-MiosZenInstallDir, Resolve-MiosZenChromeSource,
+# Install-MiosZenChrome: the Windows MiOS Portal App chrome).
 #
 # Reads SSOT [packages.windows] from mios.toml: pkgs (string array),
 # bin_map (pipe-separated "pkg-id|bin" strings), verify_probes (string
@@ -656,8 +658,19 @@ function Configure-MiosBrowserAI {
     # below is the best-effort fallback for profiles Zen creates later. Also
     # clears a stale parent.lock (a common "Zen won't open" cause) when Zen
     # isn't running.
+    # [browser_ai].mios_chrome: the MiOS Portal chrome in Zen (true) or Zen's own (false;
+    # removes only what MiOS installed). Its user.js prefs ride along only when on.
+    $chromeOn = "$(Get-MiosTomlValue -Section 'browser_ai' -Key 'mios_chrome' -Default 'true')" -match '^(true|1|yes)$'
+    $ujPrefs = @($prefStrings)
+    if ($chromeOn) {
+        $ujPrefs += @(Get-MiosTomlValue -Section 'browser_ai' -Key 'chrome_prefs' -Default @(
+            'toolkit.legacyUserProfileCustomizations.stylesheets|bool|true',
+            'browser.tabs.allow_transparent_browser|bool|true',
+            'zen.theme.acrylic-elements|bool|true'
+        ))
+    }
     $ujLines = @('// MiOS: Firefox/Zen AI chatbot sidebar -> local OWUI / MiOS-Agent pipeline.')
-    foreach ($p in $prefStrings) {
+    foreach ($p in $ujPrefs) {
         $parts = $p -split '\|', 3
         if ($parts.Count -ne 3) { continue }
         $n = $parts[0].Trim(); $t = $parts[1].Trim().ToLower(); $r = $parts[2].Trim()
@@ -683,24 +696,24 @@ function Configure-MiosBrowserAI {
         }
     }
 
-    # Locate zen.exe so policies.json can be dropped beside it (Firefox/Zen reads
-    # <install-dir>\distribution\policies.json at startup, for every profile --
-    # best-effort fallback for profiles that don't exist yet at install time).
-    $zenExe = $null
-    foreach ($root in @(
-        (Join-Path $env:LOCALAPPDATA 'Programs'),
-        $env:LOCALAPPDATA,
-        $env:ProgramFiles,
-        ${env:ProgramFiles(x86)}
-    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }) {
-        $c = Get-ChildItem -LiteralPath $root -Recurse -Filter 'zen.exe' -File -Depth 4 -ErrorAction SilentlyContinue |
-             Select-Object -First 1
-        if ($c) { $zenExe = $c.FullName; break }
-    }
-    if (-not $zenExe) {
-        Log-Warn "browser_ai: zen.exe not found after install -- cannot write the AI-sidebar policy (re-run after Zen is present)"
+    # Locate Zen's INSTALL folder (registry App Paths / Uninstall keys first, then the
+    # winget user- and machine-scope folders): policies.json goes beside zen.exe
+    # (Firefox/Zen reads <install-dir>\distribution\policies.json at startup, for
+    # every profile -- best-effort fallback for profiles that don't exist yet), and
+    # the MiOS Portal chrome goes into the same folder.
+    $zenDir = Find-MiosZenInstallDir -Package $pkg
+    if (-not $zenDir) {
+        Log-Warn "browser_ai: zen.exe not found after install -- cannot write the AI-sidebar policy or the MiOS chrome (re-run after Zen is present)"
         return
     }
+    $zenExe = Join-Path $zenDir 'zen.exe'
+
+    # The Windows MiOS Portal App: the same chrome file as the Linux Portal build
+    # (MiOS [browser.zen].autoconfig_file, mirrored here per [bootstrap.sync]). A Zen
+    # update can replace the install folder, so this re-applies on every run.
+    $chromeSource = Resolve-MiosZenChromeSource "$(Get-MiosTomlValue -Section 'browser_ai' -Key 'chrome_source' -Default 'src/mios-portal/install/mios-autoconfig.cfg')"
+    $cfgName = "$(Get-MiosTomlValue -Section 'browser.zen' -Key 'autoconfig_file' -Default 'mios-zen-autoconfig.cfg')"
+    Install-MiosZenChrome -InstallDir $zenDir -Source $chromeSource -CfgName $cfgName -Enable $chromeOn
 
     # Build policies.json Preferences from the SSOT prefs + provider_url.
     $prefsObj = [ordered]@{}
@@ -731,5 +744,168 @@ function Configure-MiosBrowserAI {
         Log-Ok ("browser_ai: Zen AI sidebar wired to {0} -> {1}" -f $providerUrl, $dst)
     } catch [System.UnauthorizedAccessException] {
         Log-Warn ("browser_ai: managed policy deferred (access denied at {0}); per-profile user.js settings are retained" -f $distDir)
+    }
+}
+
+function Get-MiosZenRegistryInstallDirs {
+    # Zen install folders the registry names: App Paths\zen.exe (Path, else the
+    # default value's folder) and Uninstall entries whose DisplayName starts with
+    # "Zen" (InstallLocation, else DisplayIcon's folder). HKCU = winget user scope,
+    # HKLM (+WOW6432Node) = machine scope. Missing hives/keys yield nothing.
+    $dirs = @()
+    foreach ($hive in @('HKCU:', 'HKLM:')) {
+        $ap = Get-ItemProperty -LiteralPath "$hive\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\zen.exe" -ErrorAction SilentlyContinue
+        if ($ap) {
+            if ("$($ap.Path)") { $dirs += "$($ap.Path)".Trim('"') }
+            elseif ("$($ap.'(default)')") { $dirs += (Split-Path "$($ap.'(default)')".Trim('"') -Parent) }
+        }
+    }
+    foreach ($un in @('HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+                      'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+                      'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')) {
+        foreach ($k in @(Get-ChildItem -LiteralPath $un -ErrorAction SilentlyContinue)) {
+            $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
+            if (-not $p -or "$($p.DisplayName)" -notmatch '^Zen\b') { continue }
+            if ("$($p.InstallLocation)") { $dirs += "$($p.InstallLocation)".Trim('"') }
+            elseif ("$($p.DisplayIcon)") { $dirs += (Split-Path ("$($p.DisplayIcon)" -split ',')[0].Trim('"') -Parent) }
+        }
+    }
+    return $dirs
+}
+
+function Find-MiosZenInstallDir {
+    # The folder holding zen.exe. Order: [browser_ai].install_dir (operator
+    # override), registry, the known folder names under the winget user scope
+    # (%LOCALAPPDATA%\Programs) and machine scope (%ProgramFiles%, x86), then a
+    # bounded recursive search (also covers %LOCALAPPDATA%\Microsoft\WinGet\Packages
+    # portable installs). A Twilight package prefers a "Twilight" folder when both
+    # channels are installed. Returns $null when Zen is absent.
+    param([string]$Package = '')
+    $twilight = $Package -match 'Twilight'
+    $override = "$(Get-MiosTomlValue -Section 'browser_ai' -Key 'install_dir' -Default '')"
+    if ($override) {
+        $o = [Environment]::ExpandEnvironmentVariables($override)
+        if (Test-Path -LiteralPath (Join-Path $o 'zen.exe') -PathType Leaf) { return $o }
+        Log-Warn ("browser_ai: [browser_ai].install_dir '{0}' has no zen.exe -- searching the usual places" -f $o)
+    }
+    # Channel preference without Sort-Object -Stable (PowerShell 7 only): matching channel first, order kept.
+    $byChannel = { param($list) @(@($list) | Where-Object { ("$_" -match 'Twilight') -eq $twilight }) + @(@($list) | Where-Object { ("$_" -match 'Twilight') -ne $twilight }) }
+    $cands = @(& $byChannel @(@(Get-MiosZenRegistryInstallDirs) | Where-Object { $_ }))
+    $names = if ($twilight) { @('Zen Twilight', 'Zen Browser Twilight', 'Zen Browser', 'Zen') }
+             else { @('Zen Browser', 'Zen', 'Zen Twilight', 'Zen Browser Twilight') }
+    $roots = @(@($(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs' }), $env:ProgramFiles, ${env:ProgramFiles(x86)}) |
+               Where-Object { $_ -and (Test-Path -LiteralPath $_) })
+    foreach ($n in $names) { foreach ($r in $roots) { $cands += (Join-Path $r $n) } }
+    foreach ($d in $cands) {
+        if (Test-Path -LiteralPath (Join-Path $d 'zen.exe') -PathType Leaf) { return $d }
+    }
+    $wingetPkgs = if ($env:LOCALAPPDATA) { Join-Path (Join-Path (Join-Path $env:LOCALAPPDATA 'Microsoft') 'WinGet') 'Packages' }
+    foreach ($r in @($roots + @($wingetPkgs, $env:LOCALAPPDATA) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique)) {
+        $hits = @(& $byChannel @(Get-ChildItem -LiteralPath $r -Recurse -Filter 'zen.exe' -File -Depth 4 -ErrorAction SilentlyContinue |
+                                ForEach-Object { $_.DirectoryName }))
+        if ($hits.Count) { return $hits[0] }
+    }
+    return $null
+}
+
+function Resolve-MiosZenChromeSource {
+    # The mirrored MiOS Portal chrome file (repo-relative path from SSOT), looked up
+    # in the bootstrap checkout first, then the MiOS checkout -- the same order the
+    # loader uses for this script.
+    param([string]$RelativePath)
+    $rel = $RelativePath -replace '[\\/]+', [IO.Path]::DirectorySeparatorChar
+    foreach ($root in @($MiosBootstrapShadow, $MiosRepoDir)) {
+        if (-not $root) { continue }
+        $c = Join-Path $root $rel
+        if (Test-Path -LiteralPath $c -PathType Leaf) { return $c }
+    }
+    return $null
+}
+
+function Install-MiosZenChrome {
+    # Installs (Enable) or removes (-not Enable) the MiOS Portal chrome in a Zen
+    # INSTALL folder:
+    #   <dir>\<CfgName>                   the rendered MiOS autoconfig (byte copy)
+    #   <dir>\defaults\pref\autoconfig.js stub naming it (unsandboxed, unobscured)
+    # Idempotent: a file whose bytes already match is left alone. A foreign
+    # autoconfig.js (or a non-MiOS file under CfgName) is kept as *.mios-backup the
+    # first time and restored by the off-switch, which removes only files MiOS
+    # wrote; a second, different foreign file is left alone (never overwritten). Machine-scope installs need elevation: access denied is reported as
+    # deferred, never as success, and the AI-sidebar setup carries on.
+    param([Parameter(Mandatory)][string]$InstallDir, [string]$Source, [string]$CfgName, [bool]$Enable)
+    if ($CfgName -notmatch '^[A-Za-z0-9._-]+\.cfg$') {
+        Log-Warn ("browser_ai: refusing MiOS chrome file name '{0}' ([browser.zen].autoconfig_file must be a bare *.cfg name)" -f $CfgName)
+        return
+    }
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $marker = 'MiOS-Portal autoconfig'
+    $prefDir = Join-Path (Join-Path $InstallDir 'defaults') 'pref'
+    $stubPath = Join-Path $prefDir 'autoconfig.js'
+    $cfgPath = Join-Path $InstallDir $CfgName
+    $stubOwner = 'pref("general.config.filename", "{0}");' -f $CfgName
+    $stub = $stubOwner + "`n" + 'pref("general.config.obscure_value", 0);' + "`n" + 'pref("general.config.sandbox_enabled", false);' + "`n"
+    $isOurStub = { param($f) (Test-Path -LiteralPath $f -PathType Leaf) -and ([IO.File]::ReadAllText($f).Contains($stubOwner)) }
+    $isOurCfg = { param($f) (Test-Path -LiteralPath $f -PathType Leaf) -and ([IO.File]::ReadAllText($f).Contains($marker)) }
+    try {
+        if (-not $Enable) {
+            $removed = 0
+            if (& $isOurStub $stubPath) {
+                Remove-Item -LiteralPath $stubPath -Force -ErrorAction Stop; $removed++
+                if (Test-Path -LiteralPath "$stubPath.mios-backup" -PathType Leaf) {
+                    Move-Item -LiteralPath "$stubPath.mios-backup" -Destination $stubPath -ErrorAction Stop
+                    Log-Ok ("browser_ai: restored the previous autoconfig.js in {0}" -f $prefDir)
+                }
+            }
+            if (& $isOurCfg $cfgPath) {
+                Remove-Item -LiteralPath $cfgPath -Force -ErrorAction Stop; $removed++
+                if (Test-Path -LiteralPath "$cfgPath.mios-backup" -PathType Leaf) {
+                    Move-Item -LiteralPath "$cfgPath.mios-backup" -Destination $cfgPath -ErrorAction Stop
+                }
+            }
+            if ($removed) { Log-Ok ("browser_ai: MiOS chrome removed from {0} ([browser_ai].mios_chrome = false)" -f $InstallDir) }
+            else { Log-Ok "browser_ai: MiOS chrome off ([browser_ai].mios_chrome = false) -- nothing of MiOS's installed" }
+            return
+        }
+        if (-not $Source -or -not (Test-Path -LiteralPath $Source -PathType Leaf)) {
+            Log-Warn "browser_ai: MiOS chrome source (src/mios-portal/install/mios-autoconfig.cfg) not found -- Zen keeps its own chrome this run"
+            return
+        }
+        $want = [IO.File]::ReadAllBytes($Source)
+        # Gecko skips the first line of a config file: a render that does not start with a comment is not ours.
+        if ($want.Length -lt 2 -or $want[0] -ne 0x2F -or $want[1] -ne 0x2F -or -not $utf8.GetString($want).Contains($marker)) {
+            Log-Warn ("browser_ai: {0} is not a MiOS Portal chrome render -- not installed" -f $Source)
+            return
+        }
+        # A foreign file in either place is kept once as *.mios-backup. If a DIFFERENT foreign
+        # file appears while MiOS already holds a backup, there is nowhere left to keep it:
+        # both files are left alone and the chrome is not installed this run (never lose a
+        # file MiOS did not write). Both are checked before anything is written.
+        $keepForeign = {
+            param($f, $isOurs, $label)
+            if (-not (Test-Path -LiteralPath $f -PathType Leaf) -or (& $isOurs $f)) { return $true }
+            if (-not (Test-Path -LiteralPath "$f.mios-backup")) {
+                Copy-Item -LiteralPath $f -Destination "$f.mios-backup" -ErrorAction Stop
+                Log-Warn ("browser_ai: a foreign {0} in {1} was kept as {0}.mios-backup" -f $label, (Split-Path $f -Parent))
+                return $true
+            }
+            if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($f)) -ceq [Convert]::ToBase64String([IO.File]::ReadAllBytes("$f.mios-backup"))) { return $true }
+            Log-Warn ("browser_ai: a foreign {0} in {1} differs from the {0}.mios-backup MiOS already holds -- left alone, MiOS chrome not installed this run (move one of them away and re-run)" -f $label, (Split-Path $f -Parent))
+            return $false
+        }
+        if (-not (& $keepForeign $stubPath $isOurStub 'autoconfig.js')) { return }
+        if (-not (& $keepForeign $cfgPath $isOurCfg $CfgName)) { return }
+        $changed = 0
+        if (-not (Test-Path -LiteralPath $prefDir)) { New-Item -ItemType Directory -Path $prefDir -Force -ErrorAction Stop | Out-Null }
+        if (-not ((Test-Path -LiteralPath $stubPath -PathType Leaf) -and [IO.File]::ReadAllText($stubPath) -ceq $stub)) {
+            [IO.File]::WriteAllText($stubPath, $stub, $utf8); $changed++
+        }
+        $have = if (Test-Path -LiteralPath $cfgPath -PathType Leaf) { [IO.File]::ReadAllBytes($cfgPath) } else { $null }
+        if ($null -eq $have -or [Convert]::ToBase64String($have) -cne [Convert]::ToBase64String($want)) {
+            [IO.File]::WriteAllBytes($cfgPath, $want); $changed++
+        }
+        if ($changed) { Log-Ok ("browser_ai: MiOS Portal chrome installed in {0} ({1}); restart Zen to load it" -f $InstallDir, $CfgName) }
+        else { Log-Ok ("browser_ai: MiOS Portal chrome already current in {0}" -f $InstallDir) }
+    } catch [UnauthorizedAccessException] {
+        Log-Warn ("browser_ai: MiOS chrome deferred (access denied at {0}; a machine-scope Zen needs an elevated run)" -f $InstallDir)
     }
 }

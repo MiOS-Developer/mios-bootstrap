@@ -307,6 +307,7 @@ function Invoke-MiosBrowserPolicyProbe {
             param($Section, $Key, $Default)
             switch ("$Section|$Key") {
                 'browser_ai|enable' { return 'true' }
+                'browser_ai|mios_chrome' { return 'false' }
                 'browser_ai|package' { return 'Fixture.Browser' }
                 'browser_ai|provider_url' { return 'http://fixture.invalid/v1' }
                 'browser_ai|prefs' { return @('browser.ml.chat.enabled|bool|true', 'fixture.count|int|3', 'fixture.label|string|source') }
@@ -502,7 +503,13 @@ try {
     $tokens = $null; $parseErrors = $null
     $tree = [Management.Automation.Language.Parser]::ParseFile($scriptUnderTest, [ref]$tokens, [ref]$parseErrors)
     $browser = $tree.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Configure-MiosBrowserAI' }, $true)
-    $definition = $browser.Extent.Text
+    # Configure-MiosBrowserAI plus the Zen install-folder/chrome helpers it calls
+    # (their own cases: tests/test_install_zen_chrome.ps1). The chrome is off in this
+    # probe so these policy cases see only the policy path.
+    $helperNames = @('Get-MiosZenRegistryInstallDirs', 'Find-MiosZenInstallDir', 'Resolve-MiosZenChromeSource', 'Install-MiosZenChrome')
+    $helpers = @($tree.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $helperNames -contains $node.Name }, $true))
+    Assert-Condition 'browser helpers present in production' ($helpers.Count -eq $helperNames.Count) ("found $($helpers.Count)")
+    $definition = (@($browser) + $helpers | ForEach-Object { $_.Extent.Text }) -join "`n`n"
     $writable = Invoke-MiosBrowserPolicyProbe $definition (Join-Path $scratch 'browser-writable')
     Assert-Condition 'writable browser policy completes' ($null -eq $writable.error -and $null -ne $writable.policy) $writable.error
     Assert-Condition 'primary profile receives the SSOT provider' ($writable.user_js -match [regex]::Escape('user_pref("browser.ml.chat.provider", "http://fixture.invalid/v1");'))

@@ -1692,6 +1692,19 @@ prefs = [
     "browser.ml.pageAssist.enabled|bool|true",    # page-assist AI
     "browser.ml.linkPreview.enabled|bool|true",   # AI link previews
 ]
+# The Windows MiOS Portal App: Zen with the MiOS Portal's chrome (the Linux Portal's panels, glass, resize/snap,
+# terminal, fill mode and <meta name="mios-portal"> page contract), from the same rendered file. The installer copies
+# chrome_source (mirrored from mios.git per its [bootstrap.sync]) into Zen's INSTALL folder as MiOS
+# [browser.zen].autoconfig_file and writes defaults\pref\autoconfig.js naming it. Re-applied on every run, because
+# a Zen update can replace the install folder. false = Zen's own chrome: removes only the files MiOS wrote and
+# restores any autoconfig.js it had backed up (*.mios-backup).
+mios_chrome   = true
+chrome_source = "src/mios-portal/install/mios-autoconfig.cfg"
+install_dir   = ""   # override: Zen's install folder (env vars expand); empty = registry, then %LOCALAPPDATA%\Programs, %ProgramFiles%
+# user.js prefs the chrome needs on Windows (only while mios_chrome = true). One line: the installer's TOML reader
+# does not read multi-line arrays. zen.view.compact.enable-at-startup is deliberately absent: compact mode is the
+# Portal's fill mode, which MiOS [desktop.portal.gecko.layout].fill_mode_default decides.
+chrome_prefs  = ["toolkit.legacyUserProfileCustomizations.stylesheets|bool|true", "browser.tabs.allow_transparent_browser|bool|true", "zen.theme.acrylic-elements|bool|true"]
 
 [agent_pipe]
 tool_max_iters = 15

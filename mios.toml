@@ -1788,6 +1788,17 @@ min_disk_gb        = 512
 # usr/share/mios/mios.toml, which the stager and tools/install.sh read first.
 image_archive      = "images/mios-latest.tar"
 
+# Offline package mirrors inside MiOS-Data (ADR-0008 D4); same values as MiOS
+# usr/share/mios/mios.toml. The package lists themselves come from the MiOS SSOT that
+# stage copies onto MiOS-Repo; a missing list or tool is a named skip, never a failure.
+[field.mirrors]
+dnf_enable         = true
+dnf_dir            = "dnf"
+flatpak_enable     = true
+flatpak_dir        = "flatpak"
+pip_enable         = true
+pip_dir            = "pip"
+
 # ----------------------------------------------------------------------------
 # [field.live_chat] -- W10: MiOS-Field zero-install live-USB-to-AI-chat. The OS-side
 # build (automation/build/live-iso.sh, Linux) reads the canonical nested keys via

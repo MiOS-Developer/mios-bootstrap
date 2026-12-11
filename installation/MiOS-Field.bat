@@ -317,7 +317,7 @@ copy "%fedora_file%" "%aio_stage%\Live_Operating_Systems\Fedora-Server.iso" /Y >
 
 :: 6d. Ensure SystemRescue Arch Linux ISO is staged with LATEST upstream version
 set "sysrescue_ver=13.01"
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0get_sysrescue_ver.ps1" >nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0..\field\get_sysrescue_ver.ps1" >nul 2>&1
 if exist "%TEMP%\sysrescue_ver.txt" (
     for /f "usebackq delims=" %%i in ("%TEMP%\sysrescue_ver.txt") do set "sysrescue_ver=%%i"
     del "%TEMP%\sysrescue_ver.txt" /q >nul 2>&1

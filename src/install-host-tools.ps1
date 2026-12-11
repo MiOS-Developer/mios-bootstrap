@@ -1162,10 +1162,13 @@ function Move-MiosPortalDir {
 }
 
 function Test-MiosPortalStarts {
-    # The new install starts: <exe> [portal_app].start_probe_args exits 0 within start_timeout_s.
-    param([Parameter(Mandatory)][string]$Exe)
+    # The new install starts: <exe> [-app <ini>] [portal_app].start_probe_args exits 0 within start_timeout_s.
+    # PreArgs is the manifest's "-app <browser\application.ini>" pair, so the probe loads the MiOS app identity
+    # the shortcut will use (a broken ini fails here, not at first launch); Expect is text the probe's output must
+    # carry (the manifest identity's name, e.g. "MiOS Portal" in "MiOS MiOS Portal 162.0").
+    param([Parameter(Mandatory)][string]$Exe, [string[]]$PreArgs = @(), [string]$Expect = '')
     if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { return $false }
-    $probeArgs = @(Get-MiosPortalSetting -Key 'start_probe_args' -Default @('--version'))
+    $probeArgs = @($PreArgs | Where-Object { "$_" }) + @(Get-MiosPortalSetting -Key 'start_probe_args' -Default @('--version'))
     $timeout = [int](Get-MiosPortalSetting -Key 'start_timeout_s' -Default 60)
     try {
         $psi = New-Object Diagnostics.ProcessStartInfo
@@ -1177,7 +1180,9 @@ function Test-MiosPortalStarts {
         $out = $p.StandardOutput.ReadToEndAsync(); $null = $p.StandardError.ReadToEndAsync()
         if (-not $p.WaitForExit($timeout * 1000)) { try { $p.Kill() } catch {}; Write-Log "portal_app: start probe timed out"; return $false }
         Write-Log ("portal_app: start probe: exit {0} {1}" -f $p.ExitCode, "$($out.Result)".Trim())
-        return ($p.ExitCode -eq 0)
+        if ($p.ExitCode -ne 0) { return $false }
+        if ($Expect -and "$($out.Result)" -notlike "*$Expect*") { Write-Log ("portal_app: start probe output lacks '{0}' -- the MiOS app identity did not load" -f $Expect); return $false }
+        return $true
     } catch {
         Write-Log ("portal_app: start probe could not run: {0}" -f $_.Exception.Message)
         return $false
@@ -1309,7 +1314,9 @@ function Get-MiosPortalRegistrySpec {
         @{ Key = "$cls\DefaultIcon"; Name = ''; Value = $Icon }
         @{ Key = "$cls\Application"; Name = 'ApplicationName'; Value = $Name }
         @{ Key = "$cls\Application"; Name = 'AppUserModelId'; Value = $Aumid }
-        @{ Key = "$cls\shell\open\command"; Name = ''; Value = ('{0} -osint -url "%1"' -f $open) }
+        # Firefox (EnsureBrowserCommandlineSafe) accepts -osint only as exactly <exe> -osint -url <arg>; any other
+        # argument (-app, -profile) makes it exit 127. So links opened from Windows start the exe alone.
+        @{ Key = "$cls\shell\open\command"; Name = ''; Value = ('"{0}" -osint -url "%1"' -f $Exe) }
     )
     foreach ($s in $schemes) { if ("$s" -match '^[a-z][a-z0-9+.-]*$') { $rows += @{ Key = "$caps\URLAssociations"; Name = "$s"; Value = $progId } } }
     foreach ($t in $types) { if ("$t" -match '^\.[A-Za-z0-9]+$') { $rows += @{ Key = "$caps\FileAssociations"; Name = "$t"; Value = $progId } } }
@@ -1492,7 +1499,11 @@ function Install-MiosPortalApp {
                 Log-Fail ("portal_app: could not swap the new build into {0} ({1}); the previous install is unchanged -- close the MiOS Portal and re-run" -f $target, $_.Exception.Message)
                 return
             }
-            if (-not (Test-MiosPortalStarts -Exe $exe)) {
+            $probePre = @(); $probeExpect = ''
+            $winArgs = @($win.arguments | Where-Object { "$_" })
+            if ($winArgs.Count -ge 2 -and "$($winArgs[0])" -eq '-app') { $probePre = @('-app', (Expand-MiosPortalPath "$($winArgs[1])")) }
+            if ($man.identity -and $man.identity.name) { $probeExpect = "$($man.identity.name)" }
+            if (-not (Test-MiosPortalStarts -Exe $exe -PreArgs $probePre -Expect $probeExpect)) {
                 $failed = Join-Path $stateRoot 'failed-app'
                 if (Test-Path -LiteralPath $failed) { Remove-Item -LiteralPath $failed -Recurse -Force -ErrorAction Stop }
                 [IO.Directory]::Move($target, $failed)

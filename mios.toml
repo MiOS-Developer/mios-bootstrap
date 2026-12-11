@@ -231,15 +231,11 @@ hub_shortcut_name    = "MiOS"
 # ----------------------------------------------------------------------------
 [identity]
 username  = "user"
-fullname  = "User"
-hostname  = "user"
+fullname = "MiOS Operator"
+hostname = "mios"
 shell     = "/bin/bash"
 groups    = ["wheel", "libvirt", "kvm", "video", "render", "input", "dialout", "docker"]
-# Vendor default first-boot credential. The autounattend accounts + the mios-svc
-# service account resolve to this (rotate on first run -- an answer-file/task cred
-# is temporary). Referenced by [autounattend.service].svc_password and the account
-# defaults; defining it here makes that SSOT chain resolve (was a dangling ref).
-default_password = ""
+default_password = "mios"
 
 # ----------------------------------------------------------------------------
 # [accounts] -- DB-backed account control plane (task_152/task_153)
@@ -408,7 +404,6 @@ chrome_cdp_worker  = 9223    # CDP on the SECOND browser (mios-hermes-browser-wo
 otelcol_otlp       = 8575    # OpenTelemetry OTLP gRPC receiver on mios-otelcol (upstream default 4317).
 otelcol_ui         = 8580    # Jaeger all-in-one query UI on mios-otelcol (upstream default 16686).
 pxe_hub_api        = 8585    # matchbox gRPC/API on mios-pxe-hub (upstream default 8081; its HTTP side rides forge_http's band).
-ai_legacy        = 8640    # legacy AI endpoint
 field_live_chat  = 8642    # field live chat
 node             = 8650    # mios-node edge daemon
 whisper            = 8178     # mios-whisper: whisper.cpp streaming STT engine (audio band, index 0). Was a DEAD key: mios-whisper.container carried :-8178 with no SSOT row, so nothing could tune or collision-check it.
@@ -436,6 +431,10 @@ stale_fallbacks = []
 # which systemd does not expand; that is a binding-correctness question (shared
 # with llm_heavy in the same unit) this register does not measure.
 unbound = ["field_live_chat"]
+llm_distributed = 8530    # Proof-gated native llama.cpp RPC model sharding; loopback OpenAI /v1.
+login_db = 8610     # the login database that machines share ([shared_login]), always encrypted
+mcp_gateway = 8710    # mios-mcp-gateway: the MCP servers behind the Portal's sign-in, tailnet via [tailscale.serve.routes.mcp_gateway]
+portal_tailnet = 8730     # the Portal for the tailnet: agent-pipe's second listener, where every request signs in. Loopback, published by [tailscale.serve.routes.portal]
 
 # ----------------------------------------------------------------------------
 # [ai] -- Local AI surface (Architectural Law 5: UNIFIED-AI-REDIRECTS).

@@ -78,7 +78,7 @@
             "new": "/ventoy/sysrescue_grub.cfg"
         }
     ],
-    "kickstart":[
+    "auto_install":[
         {
             "image": "/Live_Operating_Systems/Fedora-Server.iso",
             "template": "/ventoy/mios-kickstart.cfg"

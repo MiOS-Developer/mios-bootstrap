@@ -47,8 +47,8 @@ The image is the unit of delivery: the build pipeline assembles
 
 | Variable | Default | Description |
 |---|---|---|
-| `MIOS_REPO_URL` | `https://github.com/mios-dev/mios` | System layer git repo (FHS overlay baked into the image) |
-| `MIOS_BOOTSTRAP_REPO_URL` | `https://github.com/mios-dev/mios-bootstrap` | Bootstrap layer git repo (interactive installer + user-editable layer) |
+| `MIOS_URLS_REPO` | `https://github.com/mios-dev/mios` | System layer git repo (FHS overlay baked into the image) |
+| `MIOS_URLS_BOOTSTRAP_REPO` | `https://github.com/mios-dev/mios-bootstrap` | Bootstrap layer git repo (interactive installer + user-editable layer) |
 | `MIOS_IMAGE_NAME` | `ghcr.io/mios-dev/mios` | OCI registry path |
 | `MIOS_IMAGE_TAG` | `latest` | OCI image tag |
 | `MIOS_IMAGE_REF` | `ghcr.io/mios-dev/mios:latest` | Full bootc reference |

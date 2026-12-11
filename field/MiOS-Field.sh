@@ -15,14 +15,28 @@ if [[ ! -f "$LIB_PATH" ]]; then
 fi
 source "$LIB_PATH"
 
+VERBS="flash, live, stage, install, build, update, provision, verify, manual, wsl, import"
+
+Show_MiOSFieldUsage() {
+    echo "Usage: $(basename "$0") [verb] [args...]   (no verb opens the menu)" >&2
+    echo "Valid verbs: ${VERBS}." >&2
+}
+
 if [[ -z "$VERB" ]]; then
     Show_MiOSFieldMenu "${VERBARGS[@]}"
     exit $?
 fi
 
+# Verb set mirrors MiOS-Field.ps1; an unknown verb is rejected, never forwarded.
 case "$VERB" in
     flash|live)
-        Show_MiOSFieldMenu "${VERBARGS[@]}"
+        # Same as MiOS-Field.ps1: hand the verb to the canonical installer as its target.
+        INSTALL_SCRIPT="${_MIOS_REPO_ROOT}/installation/mios-install.sh"
+        if [[ ! -f "$INSTALL_SCRIPT" ]]; then
+            echo "MiOS installer not found: $INSTALL_SCRIPT" >&2
+            exit 1
+        fi
+        exec bash "$INSTALL_SCRIPT" "$VERB" "${VERBARGS[@]}"
         ;;
     stage)
         Invoke_MiOSFieldStage "${VERBARGS[@]}"
@@ -32,6 +46,10 @@ case "$VERB" in
         ;;
     install)
         Invoke_MiOSFieldInstall "${VERBARGS[@]}"
+        ;;
+    wsl|import)
+        echo "MiOS-Field: '$VERB' imports a WSL distribution and is Windows-only; run field/MiOS-Field.ps1 $VERB on Windows." >&2
+        exit 2
         ;;
     build)
         Invoke_MiOSFieldBuild "${VERBARGS[@]}"
@@ -46,11 +64,8 @@ case "$VERB" in
         Invoke_MiOSFieldManual "${VERBARGS[@]}"
         ;;
     *)
-        INSTALL_SCRIPT="${_MIOS_REPO_ROOT}/installation/mios-install.sh"
-        if [[ ! -f "$INSTALL_SCRIPT" ]]; then
-            echo "MiOS installer not found: $INSTALL_SCRIPT" >&2
-            exit 1
-        fi
-        exec bash "$INSTALL_SCRIPT" "$VERB" "${VERBARGS[@]}"
+        echo "Unknown verb: $VERB" >&2
+        Show_MiOSFieldUsage
+        exit 2
         ;;
 esac

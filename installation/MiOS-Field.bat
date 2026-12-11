@@ -75,7 +75,7 @@ if not exist "%toml_path%" goto no_toml
 echo Loading installation settings from mios.toml SSOT...
 set "ssot_env=%TEMP%\mios-field-ssot.cmd"
 del "%ssot_env%" /q >nul 2>&1
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$t=Get-Content -Raw -LiteralPath '%toml_path%'; $q=[char]34; function G([string]$k){ $m=[regex]::Match($t, ('(?m)^\s*'+[regex]::Escape($k)+'\s*=\s*(?:'+$q+'([^'+$q+'\r\n]*)'+$q+'|(\d+)|(true|false))')); if($m.Success){ if($m.Groups[1].Value){ $m.Groups[1].Value -replace '\\\\','\' } elseif($m.Groups[2].Value){ $m.Groups[2].Value } else { $m.Groups[3].Value } } }; function GS([string]$sec,[string]$k){ $sm=[regex]::Match($t, ('(?ms)^\s*\['+[regex]::Escape($sec)+'\]\s*(.*?)(?=\r?\n\s*\[|\Z)')); if($sm.Success){ $m=[regex]::Match($sm.Groups[1].Value, ('(?m)^\s*'+[regex]::Escape($k)+'\s*=\s*(?:'+$q+'([^'+$q+'\r\n]*)'+$q+'|(\d+)|(true|false))')); if($m.Success){ if($m.Groups[1].Value){ $m.Groups[1].Value -replace '\\\\','\' } elseif($m.Groups[2].Value){ $m.Groups[2].Value } else { $m.Groups[3].Value } } } }; $map=[ordered]@{ drivepath='drivepath'; medicatver='medicatver'; medicat_sha1='medicat_sha1'; medicat_md5='medicat_md5'; ventoy_ver='ventoy_version'; file='cache_path'; bg_color='bg'; fg_color='fg'; accent_color='accent'; cursor_color='cursor'; success_color='success'; muted_color='muted'; subtle_color='subtle'; live_chat_enabled='live_chat_enabled'; live_chat_iso_name='live_chat_iso_name'; live_chat_iso_src='live_chat_iso_src'; monitor_enabled='monitor_enabled'; show_live_monitor='show_live_monitor' }; $o=New-Object System.Collections.Generic.List[string]; foreach($e in $map.GetEnumerator()){ $v=G $e.Value; if($v){ $o.Add('set '+$q+$e.Key+'='+$v+$q) } }; $mg=G 'min_disk_gb'; if($mg){ $o.Add('set '+$q+'min_disk_gb='+$mg+$q) }; $rl=GS 'cat.repo_partition' 'label'; if($rl){ $o.Add('set '+$q+'repo_label='+$rl+$q) }; $dl=GS 'cat.data_partition' 'label'; if($dl){ $o.Add('set '+$q+'data_label='+$dl+$q) }; if($o.Count){ Set-Content -LiteralPath '%ssot_env%' -Value $o -Encoding ascii }" 2>nul
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$t=Get-Content -Raw -LiteralPath '%toml_path%'; $q=[char]34; function G([string]$k){ $m=[regex]::Match($t, ('(?m)^\s*'+[regex]::Escape($k)+'\s*=\s*(?:'+$q+'([^'+$q+'\r\n]*)'+$q+'|(\d+)|(true|false))')); if($m.Success){ if($m.Groups[1].Value){ $m.Groups[1].Value -replace '\\\\','\' } elseif($m.Groups[2].Value){ $m.Groups[2].Value } else { $m.Groups[3].Value } } }; function GS([string]$sec,[string]$k){ $sm=[regex]::Match($t, ('(?ms)^\s*\['+[regex]::Escape($sec)+'\]\s*(.*?)(?=\r?\n\s*\[|\Z)')); if($sm.Success){ $m=[regex]::Match($sm.Groups[1].Value, ('(?m)^\s*'+[regex]::Escape($k)+'\s*=\s*(?:'+$q+'([^'+$q+'\r\n]*)'+$q+'|(\d+)|(true|false))')); if($m.Success){ if($m.Groups[1].Value){ $m.Groups[1].Value -replace '\\\\','\' } elseif($m.Groups[2].Value){ $m.Groups[2].Value } else { $m.Groups[3].Value } } } }; $map=[ordered]@{ drivepath='drivepath'; medicatver='medicatver'; medicat_sha1='medicat_sha1'; medicat_md5='medicat_md5'; ventoy_ver='ventoy_version'; file='cache_path'; bg_color='bg'; fg_color='fg'; accent_color='accent'; cursor_color='cursor'; success_color='success'; muted_color='muted'; subtle_color='subtle'; live_chat_enabled='live_chat_enabled'; live_chat_iso_name='live_chat_iso_name'; live_chat_iso_src='live_chat_iso_src'; monitor_enabled='monitor_enabled'; show_live_monitor='show_live_monitor' }; $o=New-Object System.Collections.Generic.List[string]; foreach($e in $map.GetEnumerator()){ $v=G $e.Value; if($v){ $o.Add('set '+$q+$e.Key+'='+$v+$q) } }; $mg=G 'min_disk_gb'; if($mg){ $o.Add('set '+$q+'min_disk_gb='+$mg+$q) }; $rl=GS 'field.repo_partition' 'label'; if($rl){ $o.Add('set '+$q+'repo_label='+$rl+$q) }; $dl=GS 'field.data_partition' 'label'; if($dl){ $o.Add('set '+$q+'data_label='+$dl+$q) }; if($o.Count){ Set-Content -LiteralPath '%ssot_env%' -Value $o -Encoding ascii }" 2>nul
 if exist "%ssot_env%" call "%ssot_env%"
 if exist "%ssot_env%" del "%ssot_env%" /q >nul 2>&1
 :no_toml
@@ -201,7 +201,7 @@ if not exist "%drivepath%:\" (
     exit /b 1
 )
 
-:: Full visible monitor defaults to ON (SSOT cat.monitor_enabled = true / show_live_monitor = true)
+:: Full visible monitor defaults to ON (SSOT field.monitor_enabled = true / show_live_monitor = true)
 setlocal enabledelayedexpansion
 if not "%monitor_enabled%"=="false" if not "%show_live_monitor%"=="false" (
     echo Launching live interactive monitor on user desktop...
@@ -588,7 +588,7 @@ if exist "%res_dir%\autorun" xcopy "%res_dir%\autorun" "%drivepath%:\autorun\" /
 copy "%res_dir%\autorun\01-sysrescue-firstboot.sh" "%drivepath%:\autorun0" /Y >nul
 copy "%res_dir%\autorun.sh" "%drivepath%:\autorun9" /Y >nul
 copy "%res_dir%\CdUsb.Y" "%drivepath%:\CdUsb.Y" /Y >nul
-:: SSOT: project mios.toml [cat.sysrescue] onto the deployed SystemRescue boot config
+:: SSOT: project mios.toml [field.sysrescue] onto the deployed SystemRescue boot config
 :: (rootpass + nofirewall = reliable, non-destructive remote access), rendered at flash time.
 if exist "%~dp0..\field\resources\ventoy\Render-Sysrescue.ps1" (
     powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0..\field\resources\ventoy\Render-Sysrescue.ps1" -TargetDrive "%drivepath%" -TomlPath "%toml_path%" -PartitionLabel "%partition_label%" >nul 2>&1

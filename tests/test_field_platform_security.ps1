@@ -264,6 +264,11 @@ function Test-Suite([string]$FieldSource, [string]$CanonicalSource) {
 
 try {
     Test-Suite $backendText $canonicalText
+    # The flash launcher reads its partition labels from the [field.*] SSOT tables (ADR-0008 D6);
+    # a [cat.*] read misses and silently falls back to the literal labels.
+    $batText = [IO.File]::ReadAllText((Join-Path $root 'installation/MiOS-Field.bat'))
+    Check ($batText.Contains("GS 'field.repo_partition' 'label'") -and $batText.Contains("GS 'field.data_partition' 'label'")) 'MiOS-Field.bat reads field.repo_partition/field.data_partition labels'
+    Check ($batText -notmatch "GS '\s*cat\.") 'MiOS-Field.bat has no cat.* SSOT read'
     Write-Host "FIELD_PLATFORM_SOURCE_ASSERTIONS $script:checks"
     if ($PlantDefect) {
         $plants = @(

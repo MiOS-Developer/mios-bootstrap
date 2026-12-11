@@ -21,6 +21,15 @@
 # touched; foreign shortcut / registry entries survive enable = false; a foreign StartMenuInternet
 # key of the same name is never stamped or rewritten on install; no install record still removes
 # MiOS-marked registry entries; no packer / no Python.
+# Link launcher (src/mios-portal-open.cs): the ProgID runs "<launcher>" "%1" when it compiles; no csc
+# or a failed compile keeps the -osint command; launcher config contents; enable = false removes it.
+# csc cannot run on Linux, so a stub csc.exe under a fake %WINDIR% stands in for it: the C# itself is
+# NOT compiled or executed here. Its rules are checked twice instead: Test-MiosPortalOpenTarget /
+# Join-MiosPortalArgv (the PowerShell mirrors) are exercised directly, and the C# source is checked to
+# carry the same allowlist / refusal / quoting rules and the config keys the installer writes.
+# Pillow: a stub Python answers `-c "import PIL"` from a flag file and `-m pip install` sets it.
+# WSL distro: Resolve-MiosPortalWslDistro (exact, single contains-match, ambiguous, none) and a stub
+# wsl.exe that writes `wsl -l -q` in UTF-16LE.
 # Mutants: production edits that must each be caught by the matching scenario.
 #
 #   pwsh -NoProfile -File tests/test_install_portal_app.ps1
@@ -47,13 +56,42 @@ $tree = [Management.Automation.Language.Parser]::ParseFile($target, [ref]$tokens
 $names = @('Get-MiosPortalSetting', 'Expand-MiosPortalPath', 'ConvertTo-MiosPortalWslPath', 'Get-MiosPortalRunners', 'Get-MiosPortalPackerCommand',
            'Invoke-MiosPortalPacker', 'Test-MiosPortalOwned', 'Get-MiosPortalAppDigest', 'Remove-MiosPortalOwnedDir', 'Move-MiosPortalDir',
            'Test-MiosPortalStarts', 'Get-MiosPortalStartMenuDir', 'Get-MiosPortalRegistrySpec', 'Remove-MiosPortalRegistration',
-           'Remove-MiosPortalApp', 'Install-MiosPortalApp', 'Install-MiosWindowsTools')
+           'Remove-MiosPortalApp', 'Install-MiosPortalApp', 'Install-MiosWindowsTools',
+           'Get-MiosPortalWslDistros', 'Resolve-MiosPortalWslDistro', 'Invoke-MiosPortalPython', 'Confirm-MiosPortalPillow',
+           'Join-MiosPortalArgv', 'Test-MiosPortalOpenTarget', 'Find-MiosPortalCsc', 'Install-MiosPortalLauncher', 'Resolve-MiosZenChromeSource')
 $fns = @($tree.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $n.Name -and $null -eq $n.Parent.Parent.Parent }, $true))
 if ($parseErrors.Count -or $fns.Count -ne $names.Count) { Write-Error "production functions missing or unparsable ($($fns.Count)/$($names.Count))"; exit 1 }
 $definition = ($fns | Where-Object Name -ne 'Install-MiosWindowsTools' | ForEach-Object { $_.Extent.Text }) -join "`n`n"
 
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('portal-app-test-' + $PID)
 $fakeMios = Join-Path $scratch 'MiOS'
+$csSource = Join-Path $repoRoot 'src/mios-portal-open.cs'
+$fakeBin = Join-Path $scratch 'fakebin'
+New-Item -ItemType Directory -Path $fakeBin -Force | Out-Null
+function New-StubExe([string]$Path, [string]$Body) {
+    New-Item -ItemType Directory -Path (Split-Path $Path) -Force | Out-Null
+    [IO.File]::WriteAllText($Path, "#!/bin/sh`n" + $Body)
+    & chmod +x $Path
+}
+# The stub Windows Python: `-c "import PIL"` succeeds while MIOS_FAKE_PIL_FILE exists; `-m pip ...` creates it when
+# MIOS_FAKE_PIP = ok; everything else is the real interpreter (the stub packer).
+$fakePy = Join-Path $fakeBin 'fakepython'
+New-StubExe $fakePy (@'
+if [ "$1" = "-c" ] && [ "$2" = "import PIL" ]; then echo "-c import PIL" >> "$MIOS_FAKE_PY_LOG"; [ -f "$MIOS_FAKE_PIL_FILE" ] && exit 0; echo "ModuleNotFoundError: No module named 'PIL'" >&2; exit 1; fi
+if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then echo "$*" >> "$MIOS_FAKE_PY_LOG"; [ "$MIOS_FAKE_PIP" = ok ] && : > "$MIOS_FAKE_PIL_FILE"; exit 0; fi
+exec REALPY "$@"
+'@).Replace('REALPY', (Get-Command $python -CommandType Application | Select-Object -First 1).Source)
+# The stub csc.exe under a fake %WINDIR%: logs its arguments, writes the /out: file (MIOS_FAKE_CSC = ok) or exits 1.
+$fakeWin = Join-Path $scratch 'Windows'
+New-StubExe (Join-Path $fakeWin 'Microsoft.NET/Framework64/v4.0.30319/csc.exe') @'
+echo "$*" >> "$MIOS_FAKE_CSC_LOG"
+for a in "$@"; do case "$a" in /out:*) printf 'MZ fake launcher' > "${a#/out:}";; esac; done
+# fail: exits 1 AFTER writing /out (a partial output must not be taken for a build)
+[ "$MIOS_FAKE_CSC" = ok ] || { echo "error CS0000: fixture" ; exit 1; }
+exit 0
+'@
+$noCscWin = Join-Path $scratch 'Windows-nocsc'
+New-Item -ItemType Directory -Path $noCscWin -Force | Out-Null
 $packerRel = 'usr/libexec/mios/mios-portal-winpack'
 New-Item -ItemType Directory -Path (Join-Path $fakeMios 'usr/libexec/mios') -Force | Out-Null
 # The stub packer: the real one's CLI and manifest shape ("windows" block from [desktop.portal.gecko.windows]).
@@ -111,16 +149,24 @@ sys.exit(2)
 # in and out so a later run (e.g. enable = false) sees what an earlier run wrote.
 function Invoke-PortalProbe {
     param([string]$Definition, [string]$Root, [hashtable]$Toml = @{}, [string]$Mode = 'ok', [string]$Version = '140.0',
-          [hashtable]$Registry = $null, [string]$MiosRoot = $fakeMios)
+          [hashtable]$Registry = $null, [string]$MiosRoot = $fakeMios, [ValidateSet('present', 'installable', 'missing')][string]$Pil = 'present',
+          [ValidateSet('ok', 'fail', 'none')][string]$Csc = 'ok')
     $saved = @{}
-    foreach ($n in @('APPDATA', 'LOCALAPPDATA', 'MIOS_FAKE_PACKER', 'MIOS_FAKE_FX_VERSION', 'MIOS_FAKE_PACKER_LOG')) { $saved[$n] = [Environment]::GetEnvironmentVariable($n, 'Process') }
+    foreach ($n in @('APPDATA', 'LOCALAPPDATA', 'MIOS_FAKE_PACKER', 'MIOS_FAKE_FX_VERSION', 'MIOS_FAKE_PACKER_LOG', 'WINDIR',
+                     'MIOS_FAKE_PIL_FILE', 'MIOS_FAKE_PIP', 'MIOS_FAKE_PY_LOG', 'MIOS_FAKE_CSC', 'MIOS_FAKE_CSC_LOG')) { $saved[$n] = [Environment]::GetEnvironmentVariable($n, 'Process') }
     if ($null -eq $Registry) { $Registry = @{} }
     $probeState = @{ ok = [Collections.Generic.List[string]]::new(); warn = [Collections.Generic.List[string]]::new(); fail = [Collections.Generic.List[string]]::new(); reg = $Registry }
     try {
         $env:LOCALAPPDATA = Join-Path $Root 'LocalAppData'; $env:APPDATA = Join-Path $Root 'AppData'
         $env:MIOS_FAKE_PACKER = $Mode; $env:MIOS_FAKE_FX_VERSION = $Version; $env:MIOS_FAKE_PACKER_LOG = Join-Path $Root 'packer-calls.log'
         foreach ($d in @($env:LOCALAPPDATA, $env:APPDATA)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+        $env:MIOS_FAKE_PIL_FILE = Join-Path $Root 'pil-present'; $env:MIOS_FAKE_PY_LOG = Join-Path $Root 'python-calls.log'
+        if ($Pil -eq 'present') { [IO.File]::WriteAllText($env:MIOS_FAKE_PIL_FILE, '') } else { Remove-Item -LiteralPath $env:MIOS_FAKE_PIL_FILE -Force -ErrorAction SilentlyContinue }
+        $env:MIOS_FAKE_PIP = if ($Pil -eq 'installable') { 'ok' } else { 'broken' }
+        $env:WINDIR = if ($Csc -eq 'none') { $noCscWin } else { $fakeWin }
+        $env:MIOS_FAKE_CSC = $Csc; $env:MIOS_FAKE_CSC_LOG = Join-Path $Root 'csc-calls.log'
         $MiosRepoDir = $MiosRoot
+        $MiosBootstrapShadow = $repoRoot
         function Log-Ok { param([string]$Message) $probeState.ok.Add($Message) }
         function Log-Warn { param([string]$Message) $probeState.warn.Add($Message) }
         function Log-Fail { param([string]$Message) $probeState.fail.Add($Message) }
@@ -130,7 +176,7 @@ function Invoke-PortalProbe {
             $k = "$Section|$Key"
             if ($Toml.ContainsKey($k)) { return $Toml[$k] }
             switch ($k) {
-                'portal_app|python' { return @($python) }
+                'portal_app|python' { return @($fakePy) }
                 'portal_app|wsl_fallback' { return 'false' }
                 'portal_app|start_timeout_s' { return 20 }
                 default { return $Default }
@@ -149,9 +195,10 @@ function Invoke-PortalProbe {
         $err = $null
         try { Install-MiosPortalApp } catch { $err = $_.Exception.Message }
         $calls = Join-Path $Root 'packer-calls.log'
+        $read = { param($f) if (Test-Path -LiteralPath $f) { @(Get-Content -LiteralPath $f) } else { @() } }
         [pscustomobject]@{
             error = $err; ok = ($probeState.ok -join "`n"); warn = ($probeState.warn -join "`n"); fail = ($probeState.fail -join "`n"); reg = $probeState.reg
-            calls = if (Test-Path -LiteralPath $calls) { @(Get-Content -LiteralPath $calls) } else { @() }
+            calls = (& $read $calls); pycalls = (& $read $env:MIOS_FAKE_PY_LOG); csccalls = (& $read $env:MIOS_FAKE_CSC_LOG)
         }
     } finally {
         foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n], 'Process') }
@@ -162,7 +209,9 @@ function Get-P([string]$Root) {
     $inst = Join-Path $Root 'LocalAppData/Programs/MiOS Portal'
     @{ inst = $inst; exe = Join-Path $inst 'firefox.exe'; marker = Join-Path $inst '.mios-portal-app.json'; prev = "$inst.mios-previous"
        state = Join-Path $Root 'LocalAppData/MiOS/portal-app'; lnk = Join-Path $Root 'AppData/Microsoft/Windows/Start Menu/Programs/MiOS Portal.lnk'
-       profile = Join-Path $Root 'AppData/MiOS Portal/Profile' }
+       profile = Join-Path $Root 'AppData/MiOS Portal/Profile'
+       bin = Join-Path $Root 'LocalAppData/MiOS/portal-app/bin'; launcher = Join-Path $Root 'LocalAppData/MiOS/portal-app/bin/mios-portal-open.exe'
+       launcherCfg = Join-Path $Root 'LocalAppData/MiOS/portal-app/bin/mios-portal-open.json' }
 }
 function Get-ExeVersion([string]$Exe) { if (Test-Path -LiteralPath $Exe) { if ((Get-Content -LiteralPath $Exe -Raw) -match 'Firefox ([0-9.]+)') { $Matches[1] } } }
 function Get-Lnk([string]$Path) { if (Test-Path -LiteralPath $Path) { Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json } }
@@ -293,6 +342,194 @@ function Test-WslCommand([string]$Def) {
         ($null -eq $unc) -and ((ConvertTo-MiosPortalWslPath 'M:\') -ceq '/mnt/m')
 }
 
+function Test-LauncherProgId([string]$Def, [string]$Root) {
+    # csc builds the launcher: the ProgID runs it with the one argument Windows passes; StartMenuInternet stays the app.
+    $p = Get-P $Root
+    $r = Invoke-PortalProbe $Def $Root
+    ($null -eq $r.error) -and (Test-Path -LiteralPath $p.launcher -PathType Leaf) -and
+        ($r.reg["$cls\shell\open\command"][''] -ceq ('"{0}" "%1"' -f $p.launcher)) -and
+        ($r.reg["$smi\shell\open\command"][''] -ceq ('"{0}" -app "{1}" -profile "{2}"' -f $p.exe, (Join-Path $p.inst 'browser/application.ini'), $p.profile)) -and
+        ($r.ok -match 'link launcher built')
+}
+function Test-CscMissingFallback([string]$Def, [string]$Root, [string]$Csc = 'none') {
+    # No csc (or a failed compile): the ProgID keeps today's -osint command, with a warning; no launcher written.
+    $p = Get-P $Root
+    $r = Invoke-PortalProbe $Def $Root -Csc $Csc
+    ($null -eq $r.error) -and -not $r.fail -and (Test-Path -LiteralPath $p.exe) -and
+        ($r.reg["$cls\shell\open\command"][''] -ceq ('"{0}" -osint -url "%1"' -f $p.exe)) -and
+        ($r.warn -match '-osint -url') -and -not (Test-Path -LiteralPath $p.launcher) -and -not (Test-Path -LiteralPath (Join-Path $p.bin 'mios-portal-open.new.exe'))
+}
+function Test-LauncherConfig([string]$Def, [string]$Root) {
+    $p = Get-P $Root
+    $r = Invoke-PortalProbe $Def $Root
+    $cfg = Get-Content -LiteralPath $p.launcherCfg -Raw | ConvertFrom-Json
+    $mark = Get-Content -LiteralPath (Join-Path $p.bin '.mios-portal-app.json') -Raw | ConvertFrom-Json
+    $want = (Get-FileHash -LiteralPath $csSource -Algorithm SHA256).Hash.ToLowerInvariant()
+    $call = "$($r.csccalls)"
+    $first = ($null -eq $r.error) -and ($cfg.exe -ceq $p.exe) -and ($cfg.app_ini -ceq (Join-Path $p.inst 'browser/application.ini')) -and ($cfg.profile_dir -ceq $p.profile) -and
+        ((@($cfg.url_schemes) -join '|') -ceq 'http|https') -and ((@($cfg.file_types) -join '|') -ceq '.htm|.html|.xhtml|.shtml|.svg') -and
+        (@($cfg.PSObject.Properties.Name) -join '|') -ceq 'exe|app_ini|profile_dir|url_schemes|file_types' -and
+        ($mark.installed_by -eq 'mios-bootstrap') -and ($mark.source_sha256 -ceq $want) -and
+        @($r.csccalls).Count -eq 1 -and $call -match '/target:winexe' -and $call -match '/r:System\.Runtime\.Serialization\.dll' -and
+        $call -match ([regex]::Escape('/out:' + (Join-Path $p.bin 'mios-portal-open.new.exe'))) -and $call -match ([regex]::Escape($csSource)) -and
+        -not (Test-Path -LiteralPath (Join-Path $p.bin 'mios-portal-open.new.exe'))
+    # A re-run with the same source does not compile again.
+    $again = Invoke-PortalProbe $Def $Root
+    $first -and ($null -eq $again.error) -and @($again.csccalls).Count -eq 1 -and ($again.reg["$cls\shell\open\command"][''] -ceq ('"{0}" "%1"' -f $p.launcher))
+}
+function Test-DisableRemovesLauncher([string]$Def, [string]$Root) {
+    $p = Get-P $Root
+    $r = Invoke-PortalProbe $Def $Root
+    $had = (Test-Path -LiteralPath $p.launcher) -and (Test-Path -LiteralPath $p.launcherCfg)
+    $off = Invoke-PortalProbe $Def $Root @{ 'portal_app|enable' = 'false' } -Registry $r.reg
+    $had -and ($null -eq $off.error) -and -not (Test-Path -LiteralPath $p.bin) -and -not $off.reg.ContainsKey("$cls\shell\open\command") -and ($off.ok -match 'removed the link launcher')
+}
+function Test-ForeignBinKept([string]$Def, [string]$Root) {
+    # A bin folder MiOS did not create is never written into or removed; links fall back to -osint.
+    $p = Get-P $Root
+    New-Item -ItemType Directory -Path $p.bin -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $p.bin 'someone-elses.exe'), 'keep me')
+    $r = Invoke-PortalProbe $Def $Root
+    $kept = ($null -eq $r.error) -and ($r.reg["$cls\shell\open\command"][''] -match '-osint') -and -not (Test-Path -LiteralPath $p.launcher) -and ($r.warn -match 'not created by MiOS')
+    $off = Invoke-PortalProbe $Def $Root @{ 'portal_app|enable' = 'false' } -Registry $r.reg
+    $kept -and ($null -eq $off.error) -and ([IO.File]::ReadAllText((Join-Path $p.bin 'someone-elses.exe')) -eq 'keep me')
+}
+function Test-OpenTargetRules([string]$Def) {
+    . ([scriptblock]::Create($Def))
+    $S = @('http', 'https'); $T = @('.htm', '.html', '.xhtml', '.shtml', '.svg')
+    $dir = Join-Path $scratch 'open-target'; New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    $html = Join-Path $dir 'page one.html'; [IO.File]::WriteAllText($html, '<p>x</p>')
+    $exe = Join-Path $dir 'tool.exe'; [IO.File]::WriteAllText($exe, 'MZ')
+    $upper = Join-Path $dir 'UPPER.HTML'; [IO.File]::WriteAllText($upper, '<p>x</p>')
+    $pct = Join-Path $dir 'a%41.html'; [IO.File]::WriteAllText($pct, '<p>x</p>')   # [Uri]::new would name a different file: aA.html
+    $v = { param([string[]]$A) Test-MiosPortalOpenTarget -Arguments $A -Schemes $S -Types $T }
+    $accept = ((& $v @('https://x/')) -ceq 'https://x/') -and ((& $v @('HTTP://Example.org/a?b=c')) -ceq 'http://example.org/a?b=c') -and
+              ((& $v @($html)) -ceq ([Uri]::new($html)).AbsoluteUri) -and ((& $v @($html)) -like 'file:///*page%20one.html') -and
+              ((& $v @($upper)) -like 'file:///*UPPER.HTML')
+    # A relative path to an EXISTING allowlisted file is still refused (it would resolve against the launcher's cwd), and a
+    # 'file' entry in the scheme allowlist does not open a back door around the file-type allowlist.
+    $cwd = [Environment]::CurrentDirectory
+    try { [Environment]::CurrentDirectory = $dir; $relLeak = Test-MiosPortalOpenTarget -Arguments @('page one.html') -Schemes $S -Types $T } finally { [Environment]::CurrentDirectory = $cwd }
+    $fileScheme = Test-MiosPortalOpenTarget -Arguments @(([Uri]::new($exe)).AbsoluteUri) -Schemes @('http', 'https', 'file') -Types $T
+    $accept = $accept -and ($null -eq $relLeak) -and ($null -eq $fileScheme)
+    $refuse = @(
+        @('-foo'), @('x" -profile y'), @('https://x/" -profile y'), @('javascript:alert(1)'), @('ftp://x/'), @("https://x/`n-profile"),
+        @("https://x/`tq"), @("https://x/$([char]0x7f)"), @('https://a/', 'https://b/'), @(), @(''), @($exe), @('file:///etc/hosts'),
+        @((Join-Path $dir 'missing.html')), @('relative/page.html'), @('--url=https://x/'), @($pct)
+    )
+    $leaks = @(foreach ($a in $refuse) { $o = & $v $a; if ($null -ne $o) { "[$($a -join ' | ')] -> $o" } })
+    $script:openTargetLeaks = $leaks -join '; '
+    $accept -and -not $leaks.Count
+}
+function ConvertFrom-WinArgv([string]$Line) {
+    # Reference CommandLineToArgvW split (arguments after the program name): 2n backslashes + " -> n backslashes and
+    # a quote toggle; 2n+1 backslashes + " -> n backslashes and a literal "; other backslashes are literal.
+    $out = [Collections.Generic.List[string]]::new(); $cur = [Text.StringBuilder]::new(); $inQ = $false; $has = $false; $i = 0
+    while ($i -lt $Line.Length) {
+        $c = $Line[$i]
+        if ($c -eq [char]92) {
+            $n = 0; while ($i -lt $Line.Length -and $Line[$i] -eq [char]92) { $n++; $i++ }
+            if ($i -lt $Line.Length -and $Line[$i] -eq [char]34) {
+                [void]$cur.Append([char]92, [int][math]::Floor($n / 2))
+                if ($n % 2) { [void]$cur.Append([char]34); $i++ }
+            } else { [void]$cur.Append([char]92, $n) }
+            $has = $true; continue
+        }
+        if ($c -eq [char]34) {
+            if ($inQ -and $i + 1 -lt $Line.Length -and $Line[$i + 1] -eq [char]34) { [void]$cur.Append([char]34); $i += 2; continue }
+            $inQ = -not $inQ; $has = $true; $i++; continue
+        }
+        if (-not $inQ -and ($c -eq [char]32 -or $c -eq [char]9)) {
+            if ($has) { $out.Add($cur.ToString()); [void]$cur.Clear(); $has = $false }
+            $i++; continue
+        }
+        [void]$cur.Append($c); $has = $true; $i++
+    }
+    if ($has) { $out.Add($cur.ToString()) }
+    return , $out.ToArray()
+}
+function Test-ArgvRoundTrip([string]$Def) {
+    . ([scriptblock]::Create($Def))
+    $cases = @(
+        @('-app', 'C:\Users\op\AppData\Local\Programs\MiOS Portal\browser\application.ini', '-profile', 'C:\Users\op\AppData\Roaming\MiOS Portal\Profile', '-url', 'https://x/?a=b&c=d'),
+        @('a\"b', 'x\\"y', 'trailing\', 'C:\dir with space\', 'two\\', 'say "hi"', '', 'plain', "tab`tx", '\\server\share\x y.html', '"', '\', ' ')
+    )
+    $bad = @(foreach ($c in $cases) { $line = Join-MiosPortalArgv -Argv $c; $back = ConvertFrom-WinArgv $line
+        if ($back.Count -ne $c.Count -or (($back -join "`u{1}") -cne ($c -join "`u{1}"))) { $line } })
+    $plain = (Join-MiosPortalArgv -Argv @('-app', 'C:\a\b.ini')) -ceq '-app C:\a\b.ini'
+    $script:argvBad = $bad -join ' || '
+    $plain -and -not $bad.Count
+}
+function Test-CSharpRules([string]$Cs, [string]$Def) {
+    # The C# launcher cannot be compiled or run on Linux: check its source carries the same rules as the PowerShell
+    # mirrors, the argv the task needs, the config keys the installer writes, and only C# 5 syntax.
+    $need = @(
+        'if (args.Length != 1) return 2;', "a[0] == '-'", "c == '`"'", "c < ' '", "c == '\x7f'",
+        'Path.IsPathRooted(a) && File.Exists(a)', "if (full.IndexOf('%') >= 0) return null;", 'Path.GetExtension(full)', 'string.Equals(t, ext, StringComparison.OrdinalIgnoreCase)', 'new Uri(full).AbsoluteUri',
+        '!Uri.TryCreate(a, UriKind.Absolute, out u) || u.IsFile', 'string.Equals(s, u.Scheme, StringComparison.OrdinalIgnoreCase)',
+        "new char[] { ' ', '\t', '\n', '\v', '`"' }", "sb.Append('\\', bs * 2 + 1)", "sb.Append('\\', bs * 2);",
+        'new string[] { "-app", cfg.AppIni, "-profile", cfg.ProfileDir, "-url", url }', 'psi.UseShellExecute = false;'
+    )
+    $missing = @($need | Where-Object { -not $Cs.Contains($_) })
+    $keys = @([regex]::Matches($Cs, '\[DataMember\(Name = "([a-z_]+)"\)\]') | ForEach-Object { $_.Groups[1].Value })
+    $installerKeys = if ($Def -match '\$cfg = \[ordered\]@\{ ([^}]*) \}') { @([regex]::Matches($Matches[1], '([a-z_]+) = ') | ForEach-Object { $_.Groups[1].Value }) } else { @() }
+    $csharp6 = @('$"', '?.', 'nameof(', ' => ', 'using static') | Where-Object { $Cs.Contains($_) }
+    $osint = $Cs -match '"-osint"'
+    $script:csharpGaps = "missing: $($missing -join ' ; ') keys: $($keys -join ',') vs $($installerKeys -join ',') c#6: $($csharp6 -join ',')"
+    (-not $missing.Count) -and ($keys.Count -eq 5) -and (($keys -join '|') -ceq ($installerKeys -join '|')) -and -not @($csharp6).Count -and -not $osint
+}
+function Test-PillowInstalled([string]$Def, [string]$Root) {
+    # The Python reports Pillow missing, pip installs it, the re-check passes, the build goes ahead.
+    $r = Invoke-PortalProbe $Def $Root -Pil 'installable'
+    ($null -eq $r.error) -and -not $r.fail -and (Test-Path -LiteralPath (Get-P $Root).exe) -and
+        (($r.pycalls -join '|') -ceq '-c import PIL|-m pip install --user pillow|-c import PIL') -and ($r.ok -match 'installing it: .* -m pip install --user pillow') -and
+        ($r.ok -match 'Pillow installed') -and $r.calls.Count -eq 2
+}
+function Test-PillowStillMissingSkips([string]$Def, [string]$Root) {
+    $r = Invoke-PortalProbe $Def $Root -Pil 'missing'
+    ($null -eq $r.error) -and ($r.calls.Count -eq 0) -and -not (Test-Path -LiteralPath (Get-P $Root).exe) -and
+        ($r.warn -match 'still missing') -and ($r.fail -match 'no verified MiOS Portal build')
+}
+function Test-PillowDisabled([string]$Def, [string]$Root) {
+    $r = Invoke-PortalProbe $Def $Root @{ 'portal_app|ensure_pillow' = 'false' } -Pil 'installable'
+    ($null -eq $r.error) -and ($r.calls.Count -eq 0) -and -not ($r.pycalls -match 'pip') -and ($r.warn -match 'ensure_pillow = false') -and
+        -not (Test-Path -LiteralPath (Get-P $Root).exe)
+}
+function Test-DistroResolution([string]$Def) {
+    . ([scriptblock]::Create($Def))
+    $exact = Resolve-MiosPortalWslDistro -Wanted 'MiOS-DEV' -Listed @('Ubuntu', 'MiOS-DEV', 'podman-MiOS-DEV')
+    $exactCase = Resolve-MiosPortalWslDistro -Wanted 'mios-dev' -Listed @('MiOS-DEV')
+    $suffix = Resolve-MiosPortalWslDistro -Wanted 'MiOS-DEV' -Listed @('Ubuntu-24.04', 'podman-MiOS-DEV', 'docker-desktop')
+    $contains = Resolve-MiosPortalWslDistro -Wanted 'MiOS-DEV' -Listed @('MiOS-DEV-old')
+    $ambig = Resolve-MiosPortalWslDistro -Wanted 'MiOS-DEV' -Listed @('podman-MiOS-DEV', 'MiOS-DEV-2')
+    $none = Resolve-MiosPortalWslDistro -Wanted 'MiOS-DEV' -Listed @('Ubuntu', 'docker-desktop')
+    $empty = Resolve-MiosPortalWslDistro -Wanted 'MiOS-DEV' -Listed @()
+    $utf16 = Resolve-MiosPortalWslDistro -Wanted 'MiOS-DEV' -Listed @("$([char]0xFEFF)p`0o`0d`0m`0a`0n`0-`0M`0i`0O`0S`0-`0D`0E`0V`0`r`0", "`0")
+    ($exact.Name -ceq 'MiOS-DEV') -and ($exactCase.Name -ceq 'MiOS-DEV') -and ($suffix.Name -ceq 'podman-MiOS-DEV') -and ($contains.Name -ceq 'MiOS-DEV-old') -and
+        ($null -eq $ambig.Name) -and ($ambig.Message -match 'more than one .*podman-MiOS-DEV, MiOS-DEV-2') -and
+        ($null -eq $none.Name) -and ($none.Message -match 'WSL lists: Ubuntu, docker-desktop') -and ($null -eq $empty.Name) -and ($empty.Message -match '\(none\)') -and
+        ($utf16.Name -ceq 'podman-MiOS-DEV')
+}
+function Test-WslRunner([string]$Def, [string[]]$Listed, [string]$Want = 'podman-MiOS-DEV') {
+    # Get-MiosPortalRunners with a stub wsl.exe on PATH that writes `wsl -l -q` as UTF-16LE (with BOM), like wsl.exe.
+    $dir = Join-Path $scratch ('wsl-' + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    $list = Join-Path $dir 'list.txt'
+    [IO.File]::WriteAllText($list, (($Listed -join "`r`n") + "`r`n"), [Text.Encoding]::Unicode)
+    New-StubExe (Join-Path $dir 'wsl.exe') ("cat '$list'`n")
+    $savedPath = $env:PATH
+    try {
+        $env:PATH = $dir + [IO.Path]::PathSeparator + $env:PATH
+        $warns = [Collections.Generic.List[string]]::new()
+        function Log-Warn { param([string]$Message) $warns.Add($Message) }
+        function Get-MiosTomlValue { param($Section, $Key, $Default) switch ("$Section|$Key") { 'portal_app|python' { @('mios-no-such-python') } 'portal_app|wsl_fallback' { 'true' } default { $Default } } }
+        . ([scriptblock]::Create($Def))
+        $runners = @(Get-MiosPortalRunners)
+        $script:wslWarn = $warns -join '; '
+        if ($Want) { return ($runners.Count -eq 1 -and (($runners[0].Pre -join '|') -ceq "-d|$Want|--|python3") -and $runners[0].Label -ceq "wsl -d $Want") }
+        return ($runners.Count -eq 0 -and $script:wslWarn -match 'WSL fallback skipped')
+    } finally { $env:PATH = $savedPath }
+}
+
 function Test-DefaultsMatchToml([string]$Def) {
     $ssot = & $python -c 'import json,sys,tomllib; print(json.dumps(tomllib.load(open(sys.argv[1],"rb"))["portal_app"]))' (Join-Path $repoRoot 'mios.toml') | ConvertFrom-Json
     $ast = [Management.Automation.Language.Parser]::ParseInput($Def, [ref]$null, [ref]$null)
@@ -335,7 +572,7 @@ try {
         $r.reg["$smi\shell\open\command"][''] -ceq ('"{0}" -app "{1}" -profile "{2}"' -f $p.exe, (Join-Path $p.inst 'browser/application.ini'), $p.profile))
     Assert-Condition 'Capabilities: http/https and .html -> MiOSPortalHTML, StartMenu points back' ($r.reg["$smi\Capabilities\URLAssociations"]['https'] -eq 'MiOSPortalHTML' -and
         $r.reg["$smi\Capabilities\URLAssociations"]['http'] -eq 'MiOSPortalHTML' -and $r.reg["$smi\Capabilities\FileAssociations"]['.html'] -eq 'MiOSPortalHTML' -and $r.reg["$smi\Capabilities\StartMenu"]['StartMenuInternet'] -eq 'MiOS Portal')
-    Assert-Condition 'ProgID opens URLs with -osint -url "%1" and carries the AppUserModelID' ($r.reg["$cls\shell\open\command"][''] -ceq ('"{0}" -osint -url "%1"' -f $p.exe) -and $r.reg["$cls\Application"]['AppUserModelId'] -eq 'MiOS.Portal')
+    Assert-Condition 'ProgID opens URLs through the MiOS link launcher ("<launcher>" "%1") and carries the AppUserModelID' ($r.reg["$cls\shell\open\command"][''] -ceq ('"{0}" "%1"' -f $p.launcher) -and $r.reg["$cls\Application"]['AppUserModelId'] -eq 'MiOS.Portal')
     Assert-Condition 'RegisteredApplications lists the Portal' ($r.reg['Software\RegisteredApplications']['MiOS Portal'] -eq "$smi\Capabilities")
     Assert-Condition 'TaskBarIDs maps the EXPANDED install folder to the AppUserModelID' ($r.reg['Software\Mozilla\Firefox\TaskBarIDs'][$p.inst] -eq 'MiOS.Portal')
     Assert-Condition 'default browser NOT forced (no UserChoice / Associations write)' (-not @($r.reg.Keys | Where-Object { $_ -match 'UserChoice|Shell\\Associations' }).Count)
@@ -391,6 +628,28 @@ try {
     Assert-Condition 'Install-MiosWindowsTools calls Install-MiosPortalApp inside a try and still calls Configure-MiosBrowserAI' (
         ($cmds -contains 'Install-MiosPortalApp') -and ($cmds -contains 'Configure-MiosBrowserAI') -and $tries.Count -eq 1)
 
+    Write-Host "`n[6a] link launcher (stub csc; the C# itself is not compiled or run on Linux)" -ForegroundColor Yellow
+    Assert-Condition 'csc builds the launcher: ProgID = "<launcher>" "%1", StartMenuInternet stays <exe> -app -profile' (Test-LauncherProgId $definition (Join-Path $scratch 'launcher'))
+    Assert-Condition 'no csc.exe: ProgID falls back to "<exe>" -osint -url "%1" with a warning, no launcher' (Test-CscMissingFallback $definition (Join-Path $scratch 'nocsc'))
+    Assert-Condition 'csc fails: same -osint fallback, no half-built launcher' (Test-CscMissingFallback $definition (Join-Path $scratch 'cscfail') 'fail')
+    Assert-Condition 'launcher config: exe, -app ini, profile, allowlists; marker with the source sha256; csc /target:winexe; no recompile on re-run' (Test-LauncherConfig $definition (Join-Path $scratch 'launcher-cfg'))
+    Assert-Condition 'enable = false removes the launcher folder (exe, config, marker)' (Test-DisableRemovesLauncher $definition (Join-Path $scratch 'launcher-off'))
+    Assert-Condition 'a foreign <state_dir>\bin is never written into or removed (links fall back to -osint)' (Test-ForeignBinKept $definition (Join-Path $scratch 'launcher-foreign'))
+    Assert-Condition 'URL validation: https / allowlisted file accepted; -foo, quotes, javascript:, ftp:, control chars, two args, .exe, missing file refused' (Test-OpenTargetRules $definition) $script:openTargetLeaks
+    Assert-Condition 'quoting round-trips through CommandLineToArgvW (spaces, backslashes before quotes, trailing backslash, empty)' (Test-ArgvRoundTrip $definition) $script:argvBad
+    Assert-Condition 'the C# source carries the same allowlist / refusal / quoting rules, the -app/-profile/-url argv, the installer''s config keys, C# 5 only' (Test-CSharpRules ([IO.File]::ReadAllText($csSource)) $definition) $script:csharpGaps
+
+    Write-Host "`n[6c] Pillow before a Windows Python build" -ForegroundColor Yellow
+    Assert-Condition 'Pillow missing: pip install --user pillow, re-checked, build goes ahead' (Test-PillowInstalled $definition (Join-Path $scratch 'pil-install'))
+    Assert-Condition 'Pillow still missing after pip: that Python is skipped with a clear message' (Test-PillowStillMissingSkips $definition (Join-Path $scratch 'pil-missing'))
+    Assert-Condition 'ensure_pillow = false: no pip, that Python is skipped' (Test-PillowDisabled $definition (Join-Path $scratch 'pil-off'))
+
+    Write-Host "`n[6d] WSL fallback distro" -ForegroundColor Yellow
+    Assert-Condition 'distro resolution: exact, case, single suffix/contains match, ambiguous refused, none listed, UTF-16 leftovers' (Test-DistroResolution $definition)
+    Assert-Condition 'runner: stub wsl.exe (UTF-16LE) lists podman-MiOS-DEV -> wsl -d podman-MiOS-DEV' (Test-WslRunner $definition @('Ubuntu', 'podman-MiOS-DEV')) $script:wslWarn
+    Assert-Condition 'runner: two matching distros -> no WSL runner, warning' (Test-WslRunner $definition @('podman-MiOS-DEV', 'MiOS-DEV-old') '') $script:wslWarn
+    Assert-Condition 'runner: no matching distro -> no WSL runner, warning lists what exists' ((Test-WslRunner $definition @('Ubuntu') '') -and $script:wslWarn -match 'WSL lists: Ubuntu') $script:wslWarn
+
     Write-Host "`n[6b] code defaults == mios.toml [portal_app] (the Windows reader may not see the bootstrap layer)" -ForegroundColor Yellow
     Assert-Condition 'every [portal_app] key the code reads has a default equal to mios.toml' (Test-DefaultsMatchToml $definition) $script:defaultDrift
 
@@ -412,14 +671,54 @@ try {
         @{ name = 'no-record disable forgets the registry'; find = 'owned_keys = @($smi, $cls); shared = $shared }'; repl = 'owned_keys = @(); shared = @() }'; test = 'Test-DisableNoRecordRegistry' },
         @{ name = 'start probe ignores the MiOS identity'; find = 'if ($Expect -and "$($out.Result)" -notlike "*$Expect*")'; repl = 'if ($false)'; test = 'Test-IdentityProbeRollsBack' },
         @{ name = 'start probe without -app'; find = "`$probePre = @('-app', (Expand-MiosPortalPath"; repl = "`$null = @('-app', (Expand-MiosPortalPath"; test = 'Test-IdentityProbeRollsBack' },
-        @{ name = 'WSL paths not mapped'; find = "if (`$Runner.Kind -eq 'wsl') { ConvertTo-MiosPortalWslPath"; repl = "if (`$false) { ConvertTo-MiosPortalWslPath"; test = 'Test-WslCommand' }
+        @{ name = 'WSL paths not mapped'; find = "if (`$Runner.Kind -eq 'wsl') { ConvertTo-MiosPortalWslPath"; repl = "if (`$false) { ConvertTo-MiosPortalWslPath"; test = 'Test-WslCommand' },
+        @{ name = 'ProgID ignores the launcher'; find = 'Value = $(if ($Launcher) {'; repl = 'Value = $(if ($false) {'; test = 'Test-LauncherProgId' },
+        @{ name = 'no -osint fallback without csc'; find = "else { '`"{0}`" -osint -url `"%1`"' -f `$Exe }"; repl = "else { '`"{0}`" `"%1`"' -f `$Exe }"; test = 'Test-CscMissingFallback' },
+        @{ name = 'csc exit code ignored'; find = 'if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tmp -PathType Leaf)) {'; repl = 'if (-not (Test-Path -LiteralPath $tmp -PathType Leaf)) {'; test = 'Test-CscMissingFallback'; extra = 'fail' },
+        @{ name = 'launcher recompiled every run'; find = '"$((Get-Content -LiteralPath $markPath -Raw | ConvertFrom-Json).source_sha256)" -eq $srcHash'; repl = '$false'; test = 'Test-LauncherConfig' },
+        @{ name = 'launcher config misses the profile'; find = 'profile_dir = $ProfileDir;'; repl = 'profile_dir = $AppIni;'; test = 'Test-LauncherConfig' },
+        @{ name = 'launcher left behind on enable = false'; find = 'if (Remove-MiosPortalOwnedDir -Dir $bin -Marker $marker) { Log-Ok ("portal_app: removed the link launcher'; repl = 'if ($true) { Log-Ok ("portal_app: removed the link launcher'; test = 'Test-DisableRemovesLauncher' },
+        @{ name = 'foreign bin folder written into'; find = 'if ((Test-Path -LiteralPath $bin) -and -not (Test-MiosPortalOwned -Dir $bin -Marker $Marker) -and'; repl = 'if ($false -and'; test = 'Test-ForeignBinKept' },
+        # No 'leading dash' mutant: dropping that check is an equivalent mutant today -- no '-'-prefixed string is a rooted path
+        # or an absolute URI with an allowlisted scheme, so the later rules refuse it anyway. The check stays as a guard of its own.
+        @{ name = 'validation lets a double quote through'; find = "if (`$a -match '[`"\x00-\x1f\x7f]') { return `$null }"; repl = "if (`$a -match '[\x00-\x1f\x7f]') { return `$null }"; test = 'Test-OpenTargetRules' },
+        @{ name = 'validation lets control characters through'; find = "if (`$a -match '[`"\x00-\x1f\x7f]') { return `$null }"; repl = "if (`$a -match '[`"]') { return `$null }"; test = 'Test-OpenTargetRules' },
+        @{ name = 'scheme allowlist ignored'; find = 'if ([string]::Equals("$s", $u.Scheme, [StringComparison]::OrdinalIgnoreCase)) {'; repl = 'if ($true) {'; test = 'Test-OpenTargetRules' },
+        @{ name = 'file-type allowlist ignored'; find = 'if ([string]::Equals("$t", $ext, [StringComparison]::OrdinalIgnoreCase)) {'; repl = 'if ($true) {'; test = 'Test-OpenTargetRules' },
+        @{ name = 'relative path to an existing file accepted'; find = 'if ([IO.Path]::IsPathRooted($a) -and [IO.File]::Exists($a)) {'; repl = 'if ([IO.File]::Exists($a)) {'; test = 'Test-OpenTargetRules' },
+        @{ name = 'file-type allowlist case-sensitive'; find = '$ext, [StringComparison]::OrdinalIgnoreCase)'; repl = '$ext, [StringComparison]::Ordinal)'; test = 'Test-OpenTargetRules' },
+        @{ name = 'file: URIs accepted through the scheme allowlist'; find = ' -or $u.IsFile) { return $null }'; repl = ') { return $null }'; test = 'Test-OpenTargetRules' },
+        @{ name = 'percent in a file path passed to [Uri]'; find = 'if ($full.IndexOf([char]37) -ge 0) { return $null }'; repl = '$null = 0'; test = 'Test-OpenTargetRules' },
+        @{ name = 'C# drops the percent refusal'; cs = $true; find = "if (full.IndexOf('%') >= 0) return null;"; repl = ''; test = 'Test-CSharpRules' },
+        @{ name = 'two arguments accepted'; find = 'if (@($Arguments).Count -ne 1) { return $null }'; repl = 'if (@($Arguments).Count -lt 1) { return $null }'; test = 'Test-OpenTargetRules' },
+        @{ name = 'trailing backslashes not doubled'; find = '[void]$sb.Append([char]92, $bs * 2)'; repl = '[void]$sb.Append([char]92, $bs)'; test = 'Test-ArgvRoundTrip' },
+        @{ name = 'backslashes before a quote not doubled'; find = '[void]$sb.Append([char]92, $bs * 2 + 1)'; repl = '[void]$sb.Append([char]92, 1)'; test = 'Test-ArgvRoundTrip' },
+        @{ name = 'empty argument dropped'; find = 'if ($a.Length -and $a.IndexOfAny('; repl = 'if ($a.IndexOfAny('; test = 'Test-ArgvRoundTrip' },
+        @{ name = 'Pillow never checked'; find = "if (`$r.Kind -eq 'python' -and -not (Confirm-MiosPortalPillow -Runner `$r)) { continue }"; repl = '$null = 0'; test = 'Test-PillowStillMissingSkips' },
+        @{ name = 'ensure_pillow ignored'; find = "if (-not (Get-MiosPortalSetting -Key 'ensure_pillow' -Default `$true)) {"; repl = 'if ($false) {'; test = 'Test-PillowDisabled' },
+        @{ name = 'Pillow not re-checked after pip'; find = "    if ((Invoke-MiosPortalPython -Runner `$Runner -Arguments @('-c', 'import PIL')) -eq 0) {`n        Log-Ok"; repl = "    if (`$true) {`n        Log-Ok"; test = 'Test-PillowStillMissingSkips' },
+        @{ name = 'ambiguous distro picked'; find = 'if ($near.Count -eq 1) {'; repl = 'if ($near.Count -ge 1) {'; test = 'Test-DistroResolution' },
+        @{ name = 'no suffix / contains match'; find = 'if ($near.Count -eq 1) {'; repl = 'if ($false) {'; test = 'Test-DistroResolution' },
+        @{ name = 'UTF-16 NULs kept'; find = "-replace '[\x00\uFEFF\uFFFE\uFFFD]', ''"; repl = "-replace '[\uFEFF]', ''"; test = 'Test-DistroResolution' },
+        @{ name = 'runner ignores the resolved distro'; find = '$distro = $res.Name'; repl = '$distro = $want'; test = 'Test-WslRunner' },
+        @{ name = 'C# drops the leading-dash refusal'; cs = $true; find = "a[0] == '-'"; repl = 'false'; test = 'Test-CSharpRules' },
+        @{ name = 'C# drops the scheme allowlist'; cs = $true; find = 'string.Equals(s, u.Scheme, StringComparison.OrdinalIgnoreCase)'; repl = 'true'; test = 'Test-CSharpRules' },
+        @{ name = 'C# argv without -profile'; cs = $true; find = '"-profile", cfg.ProfileDir, '; repl = ''; test = 'Test-CSharpRules' },
+        @{ name = 'C# config key renamed'; cs = $true; find = '[DataMember(Name = "profile_dir")]'; repl = '[DataMember(Name = "profile")]'; test = 'Test-CSharpRules' },
+        @{ name = 'C# 6 syntax'; cs = $true; find = 'string r = u.AbsoluteUri;'; repl = 'string r = u?.AbsoluteUri;'; test = 'Test-CSharpRules' }
     )
+    $csText = [IO.File]::ReadAllText($csSource)
     $i = 0
     foreach ($m in $mutants) {
         $i++
-        if (-not $definition.Contains($m.find)) { Assert-Condition "mutant '$($m.name)' anchor present in production" $false; continue }
-        $mutated = $definition.Replace($m.find, $m.repl)
-        $held = if ($m.test -in @('Test-WslCommand', 'Test-DefaultsMatchToml')) { & $m.test $mutated } else { & $m.test $mutated (Join-Path $scratch "mutant-$i") }
+        $base = if ($m.cs) { $csText } else { $definition }
+        if (-not $base.Contains($m.find)) { Assert-Condition "mutant '$($m.name)' anchor present in production" $false; continue }
+        $mutated = $base.Replace($m.find, $m.repl)
+        $held = if ($m.cs) { & $m.test $mutated $definition }
+                elseif ($m.test -eq 'Test-WslRunner') { & $m.test $mutated @('Ubuntu', 'podman-MiOS-DEV') }
+                elseif ($m.test -in @('Test-WslCommand', 'Test-DefaultsMatchToml', 'Test-OpenTargetRules', 'Test-ArgvRoundTrip', 'Test-DistroResolution')) { & $m.test $mutated }
+                elseif ($m.extra) { & $m.test $mutated (Join-Path $scratch "mutant-$i") $m.extra }
+                else { & $m.test $mutated (Join-Path $scratch "mutant-$i") }
         Assert-Condition "mutant '$($m.name)' is caught by $($m.test)" (-not $held)
     }
 } finally {

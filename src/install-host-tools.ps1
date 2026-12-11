@@ -1,6 +1,6 @@
 # AI-hint: Powershell script to install Windows host CLI tools (e.g., pwsh, ripgrep, fzf) via winget (with checksum retry fallback) or direct GitHub downloads based on mios.toml definitions to prepare the host environment for MiOS terminal operations.
 # AI-related: mios-bootstrap, mios-seed, localhost:3030
-# AI-functions: Install-MiosWindowsTools, Configure-MiosBrowserAI, Find-MiosZenInstallDir, Install-MiosZenChrome, Register-MiosZenChromeRepair, Install-MiosPortalApp, Remove-MiosPortalApp
+# AI-functions: Install-MiosWindowsTools, Configure-MiosBrowserAI, Find-MiosZenInstallDir, Install-MiosZenChrome, Register-MiosZenChromeRepair, Install-MiosPortalApp, Remove-MiosPortalApp, Install-MiosPortalLauncher
 #Requires -Version 5.1
 # install-host-tools.ps1 -- Windows host CLI tool installation.
 #
@@ -1066,7 +1066,8 @@ function ConvertTo-MiosPortalWslPath {
 function Get-MiosPortalRunners {
     # How the packer can run: the first Windows Python of [portal_app].python (the Microsoft Store
     # alias stub under WindowsApps is not a Python), then -- [portal_app].wsl_fallback -- python3 inside
-    # the MiOS-DEV distro ([bootstrap].dev_distro). Each is tried in order until one builds and verifies.
+    # the MiOS-DEV distro ([bootstrap].dev_distro, resolved against `wsl -l -q` by
+    # Resolve-MiosPortalWslDistro). Each is tried in order until one builds and verifies.
     $runners = @()
     foreach ($c in @(Get-MiosPortalSetting -Key 'python' -Default @('py -3', 'python', 'python3'))) {
         $parts = @("$c".Trim() -split '\s+' | Where-Object { $_ })
@@ -1080,12 +1081,83 @@ function Get-MiosPortalRunners {
     if (Get-MiosPortalSetting -Key 'wsl_fallback' -Default $true) {
         $wsl = Get-Command 'wsl.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($wsl) {
-            $distro = "$(Get-MiosTomlValue -Section 'bootstrap' -Key 'dev_distro' -Default 'MiOS-DEV')"
-            $py = "$(Get-MiosPortalSetting -Key 'wsl_python' -Default 'python3')"
-            $runners += [pscustomobject]@{ Kind = 'wsl'; Exe = "$($wsl.Source)"; Pre = @('-d', $distro, '--', $py); Label = "wsl -d $distro" }
+            $want = "$(Get-MiosTomlValue -Section 'bootstrap' -Key 'dev_distro' -Default 'MiOS-DEV')"
+            $res = Resolve-MiosPortalWslDistro -Wanted $want -Listed @(Get-MiosPortalWslDistros -Wsl "$($wsl.Source)")
+            if ($res.Name) {
+                $distro = $res.Name
+                $py = "$(Get-MiosPortalSetting -Key 'wsl_python' -Default 'python3')"
+                $runners += [pscustomobject]@{ Kind = 'wsl'; Exe = "$($wsl.Source)"; Pre = @('-d', $distro, '--', $py); Label = "wsl -d $distro" }
+            } else {
+                Log-Warn ("portal_app: WSL fallback skipped -- {0}" -f $res.Message)
+            }
         }
     }
     return $runners
+}
+
+function Get-MiosPortalWslDistros {
+    # The raw `wsl -l -q` lines. wsl.exe writes UTF-16LE unless WSL_UTF8=1 (newer builds honour it), so
+    # Resolve-MiosPortalWslDistro also strips the NULs / BOM a byte-wise read leaves behind.
+    param([Parameter(Mandatory)][string]$Wsl)
+    $saved = [Environment]::GetEnvironmentVariable('WSL_UTF8', 'Process')
+    try {
+        [Environment]::SetEnvironmentVariable('WSL_UTF8', '1', 'Process')
+        return @(& $Wsl -l -q 2>$null | ForEach-Object { "$_" })
+    } catch {
+        return @()
+    } finally {
+        [Environment]::SetEnvironmentVariable('WSL_UTF8', $saved, 'Process')
+    }
+}
+
+function Resolve-MiosPortalWslDistro {
+    # The distro the WSL fallback builds in: the configured name when WSL lists it, else the ONE listed name
+    # that ends with or contains it (case-insensitive; the X570's "podman-MiOS-DEV" for "MiOS-DEV"). Two or
+    # more such names, or none, resolve to nothing -- never a silent pick. Returns @{ Name; Message }.
+    param([AllowEmptyString()][string]$Wanted, [AllowEmptyCollection()][AllowEmptyString()][string[]]$Listed = @())
+    $names = @(@($Listed) | ForEach-Object { ("$_" -replace '[\x00\uFEFF\uFFFE\uFFFD]', '').Trim() } | Where-Object { $_ })
+    $shown = if ($names.Count) { $names -join ', ' } else { '(none)' }
+    if (-not $Wanted) { return @{ Name = $null; Message = "[bootstrap].dev_distro is empty; WSL lists: $shown" } }
+    $exact = @($names | Where-Object { [string]::Equals($_, $Wanted, [StringComparison]::OrdinalIgnoreCase) })
+    if ($exact.Count) { return @{ Name = $exact[0]; Message = "WSL distro '$($exact[0])'" } }
+    $near = @($names | Where-Object { $_.IndexOf($Wanted, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+    if ($near.Count -eq 1) { return @{ Name = $near[0]; Message = "WSL distro '$($near[0])' (matches [bootstrap].dev_distro '$Wanted')" } }
+    if ($near.Count -gt 1) { return @{ Name = $null; Message = "more than one WSL distro matches [bootstrap].dev_distro '$Wanted' ($($near -join ', ')) -- set it to the exact name" } }
+    return @{ Name = $null; Message = "no WSL distro named or containing '$Wanted'; WSL lists: $shown" }
+}
+
+function Invoke-MiosPortalPython {
+    # <python> <arguments> for a Windows Python runner; output goes to the log. Returns the exit code (-1: could not run).
+    param([Parameter(Mandatory)]$Runner, [Parameter(Mandatory)][string[]]$Arguments)
+    $ErrorActionPreference = 'Continue'
+    $global:LASTEXITCODE = 0
+    try {
+        & $Runner.Exe @(@($Runner.Pre) + $Arguments) 2>&1 | ForEach-Object { Write-Log ("python[{0}]: {1}" -f $Runner.Label, $_) }
+    } catch {
+        Write-Log ("python[{0}]: {1}" -f $Runner.Label, $_.Exception.Message)
+        return -1
+    }
+    return [int]$LASTEXITCODE
+}
+
+function Confirm-MiosPortalPillow {
+    # mios-portal-winpack needs Pillow (mios-portal-tree derive_icons) and fails mid-build without it. Missing
+    # and [portal_app].ensure_pillow: `<python> -m pip install --user pillow`, then check again. $false = skip
+    # this runner (the next one, e.g. the WSL fallback, still gets its turn).
+    param([Parameter(Mandatory)]$Runner)
+    if ((Invoke-MiosPortalPython -Runner $Runner -Arguments @('-c', 'import PIL')) -eq 0) { return $true }
+    if (-not (Get-MiosPortalSetting -Key 'ensure_pillow' -Default $true)) {
+        Log-Warn ("portal_app: Pillow is missing in {0} and [portal_app].ensure_pillow = false -- skipping that Python (install it: {0} -m pip install --user pillow)" -f $Runner.Label)
+        return $false
+    }
+    Log-Ok ("portal_app: Pillow is missing in {0}; installing it: {0} -m pip install --user pillow" -f $Runner.Label)
+    $rc = Invoke-MiosPortalPython -Runner $Runner -Arguments @('-m', 'pip', 'install', '--user', 'pillow')
+    if ((Invoke-MiosPortalPython -Runner $Runner -Arguments @('-c', 'import PIL')) -eq 0) {
+        Log-Ok ("portal_app: Pillow installed for {0}" -f $Runner.Label)
+        return $true
+    }
+    Log-Warn ("portal_app: Pillow is still missing in {0} after pip (exit {1}) -- skipping that Python" -f $Runner.Label, $rc)
+    return $false
 }
 
 function Get-MiosPortalPackerCommand {
@@ -1288,7 +1360,7 @@ function Get-MiosPortalRegistrySpec {
     # they still hold MiOS's value). Windows lists the Portal as a browser from this; it does NOT make it
     # the default -- that stays the user's choice in Settings.
     param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$OpenArgs, [Parameter(Mandatory)][string]$Name,
-          [Parameter(Mandatory)][string]$Aumid, [string]$Icon, $TaskBar)
+          [Parameter(Mandatory)][string]$Aumid, [string]$Icon, $TaskBar, [string]$Launcher)
     $client = "$(Get-MiosPortalSetting -Key 'client_key' -Default 'MiOS Portal')"
     $progId = "$(Get-MiosPortalSetting -Key 'prog_id' -Default 'MiOSPortalHTML')"
     $desc = "$(Get-MiosPortalSetting -Key 'description' -Default 'MiOS Portal -- the MiOS desktop''s web portal (Gecko)')"
@@ -1314,9 +1386,11 @@ function Get-MiosPortalRegistrySpec {
         @{ Key = "$cls\DefaultIcon"; Name = ''; Value = $Icon }
         @{ Key = "$cls\Application"; Name = 'ApplicationName'; Value = $Name }
         @{ Key = "$cls\Application"; Name = 'AppUserModelId'; Value = $Aumid }
-        # Firefox (EnsureBrowserCommandlineSafe) accepts -osint only as exactly <exe> -osint -url <arg>; any other
-        # argument (-app, -profile) makes it exit 127. So links opened from Windows start the exe alone.
-        @{ Key = "$cls\shell\open\command"; Name = ''; Value = ('"{0}" -osint -url "%1"' -f $Exe) }
+        # Links and files Windows opens with the Portal go through the MiOS link launcher (Install-MiosPortalLauncher),
+        # which hands them to the running Portal as <exe> -app <ini> -profile <profile> -url <url>. Without it: Firefox
+        # (EnsureBrowserCommandlineSafe) accepts -osint only as exactly <exe> -osint -url <arg> (-app / -profile make
+        # it exit 127), so the exe starts alone -- Mozilla's identity and a new Mozilla profile, not the Portal.
+        @{ Key = "$cls\shell\open\command"; Name = ''; Value = $(if ($Launcher) { '"{0}" "%1"' -f $Launcher } else { '"{0}" -osint -url "%1"' -f $Exe }) }
     )
     foreach ($s in $schemes) { if ("$s" -match '^[a-z][a-z0-9+.-]*$') { $rows += @{ Key = "$caps\URLAssociations"; Name = "$s"; Value = $progId } } }
     foreach ($t in $types) { if ("$t" -match '^\.[A-Za-z0-9]+$') { $rows += @{ Key = "$caps\FileAssociations"; Name = "$t"; Value = $progId } } }
@@ -1325,6 +1399,132 @@ function Get-MiosPortalRegistrySpec {
         $shared += @{ Key = "$($TaskBar.key)"; Name = "$($TaskBar.value_name)"; Value = "$($TaskBar.data)" }
     }
     return [pscustomobject]@{ Rows = $rows; OwnedKeys = @($smi, $cls); Shared = $shared }
+}
+
+function Join-MiosPortalArgv {
+    # One Windows command line that CommandLineToArgvW splits back into exactly these elements: an element
+    # with no space, tab, newline, vertical tab or double quote goes as is; otherwise it is quoted, a double
+    # quote becomes \", backslashes before a double quote are doubled (plus the escaping one) and trailing
+    # backslashes are doubled before the closing quote. Mirror of JoinArgv in src/mios-portal-open.cs.
+    param([AllowEmptyCollection()][AllowEmptyString()][string[]]$Argv = @())
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($e in @($Argv)) {
+        $a = "$e"
+        if ($sb.Length) { [void]$sb.Append(' ') }
+        if ($a.Length -and $a.IndexOfAny([char[]]@([char]32, [char]9, [char]10, [char]11, [char]34)) -lt 0) { [void]$sb.Append($a); continue }
+        [void]$sb.Append([char]34)
+        $bs = 0
+        foreach ($c in $a.ToCharArray()) {
+            if ($c -eq [char]92) { $bs++; continue }
+            if ($c -eq [char]34) { [void]$sb.Append([char]92, $bs * 2 + 1) } else { [void]$sb.Append([char]92, $bs) }
+            $bs = 0
+            [void]$sb.Append($c)
+        }
+        [void]$sb.Append([char]92, $bs * 2)
+        [void]$sb.Append([char]34)
+    }
+    return $sb.ToString()
+}
+
+function Test-MiosPortalOpenTarget {
+    # What the link launcher accepts (mirror of Validate in src/mios-portal-open.cs; the tests check both carry
+    # the same rules): exactly one argument; not empty, no leading '-', no double quote, no control character;
+    # an existing local file whose extension is in $Types and whose path has no '%' (returned as a file:/// URI), or an absolute URI
+    # whose scheme is in $Schemes (returned normalised). Anything else: $null (refused).
+    param([AllowEmptyCollection()][AllowEmptyString()][string[]]$Arguments = @(), [string[]]$Schemes = @(), [string[]]$Types = @())
+    if (@($Arguments).Count -ne 1) { return $null }
+    $a = "$(@($Arguments)[0])"
+    if (-not $a -or $a[0] -eq [char]45) { return $null }
+    if ($a -match '["\x00-\x1f\x7f]') { return $null }
+    try {
+        if ([IO.Path]::IsPathRooted($a) -and [IO.File]::Exists($a)) {
+            $full = [IO.Path]::GetFullPath($a)
+            if ($full.IndexOf([char]37) -ge 0) { return $null }   # [Uri]::new(path) unescapes %XX: it would name another file
+            $ext = [IO.Path]::GetExtension($full)
+            foreach ($t in @($Types)) { if ([string]::Equals("$t", $ext, [StringComparison]::OrdinalIgnoreCase)) { return ([Uri]::new($full)).AbsoluteUri } }
+            return $null
+        }
+    } catch {}
+    $u = $null
+    if (-not [Uri]::TryCreate($a, [UriKind]::Absolute, [ref]$u) -or $u.IsFile) { return $null }
+    foreach ($s in @($Schemes)) {
+        if ([string]::Equals("$s", $u.Scheme, [StringComparison]::OrdinalIgnoreCase)) {
+            $r = $u.AbsoluteUri
+            if ($r.IndexOf([char]34) -lt 0 -and $r[0] -ne [char]45) { return $r }
+            return $null
+        }
+    }
+    return $null
+}
+
+function Find-MiosPortalCsc {
+    # The C# compiler of .NET Framework 4 that every Windows 10/11 carries.
+    $win = [Environment]::GetEnvironmentVariable('WINDIR', 'Process')
+    if (-not $win) { return $null }
+    foreach ($fw in @('Framework64', 'Framework')) {
+        $c = Join-Path (Join-Path (Join-Path (Join-Path $win 'Microsoft.NET') $fw) 'v4.0.30319') 'csc.exe'
+        if (Test-Path -LiteralPath $c -PathType Leaf) { return $c }
+    }
+    return $null
+}
+
+function Install-MiosPortalLauncher {
+    # The MiOS link launcher: [portal_app].launcher_source (src/mios-portal-open.cs) compiled with csc /target:winexe
+    # (no console flash) into <state_dir>\bin\mios-portal-open.exe, with mios-portal-open.json beside it (exe, -app
+    # ini, profile dir, the url_schemes / file_types allowlists) and the [portal_app].marker_file (MiOS created the
+    # folder). Recompiled only when the source changes. Returns the launcher path, or $null: the ProgID then keeps
+    # the -osint command (links open a stock Firefox instance, not the running Portal) and a warning says so.
+    param([Parameter(Mandatory)][string]$StateRoot, [Parameter(Mandatory)][string]$Exe, [AllowEmptyString()][string]$AppIni,
+          [Parameter(Mandatory)][string]$ProfileDir, [Parameter(Mandatory)][string]$Marker)
+    $fallback = "links opened from Windows use '<exe> -osint -url' (a stock Firefox instance, not the running MiOS Portal)"
+    $bin = Join-Path $StateRoot 'bin'
+    if ((Test-Path -LiteralPath $bin) -and -not (Test-MiosPortalOwned -Dir $bin -Marker $Marker) -and @(Get-ChildItem -LiteralPath $bin -Force -ErrorAction SilentlyContinue).Count) {
+        Log-Warn ("portal_app: {0} was not created by MiOS (no {1}) -- left alone; {2}" -f $bin, $Marker, $fallback); return $null
+    }
+    if (-not $AppIni) { Log-Warn ("portal_app: the manifest's windows.arguments carry no -app <ini> -- no link launcher; {0}" -f $fallback); return $null }
+    $rel = "$(Get-MiosPortalSetting -Key 'launcher_source' -Default 'src/mios-portal-open.cs')"
+    $src = Resolve-MiosZenChromeSource $rel
+    if (-not $src) { Log-Warn ("portal_app: the link launcher source ({0}) is not in the bootstrap or MiOS checkout; {1}" -f $rel, $fallback); return $null }
+    $out = Join-Path $bin 'mios-portal-open.exe'
+    $markPath = Join-Path $bin $Marker
+    $srcHash = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash.ToLowerInvariant()
+    $current = $false
+    if ((Test-Path -LiteralPath $out -PathType Leaf) -and (Test-Path -LiteralPath $markPath -PathType Leaf)) {
+        try { $current = ("$((Get-Content -LiteralPath $markPath -Raw | ConvertFrom-Json).source_sha256)" -eq $srcHash) } catch { $current = $false }
+    }
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    if (-not $current) {
+        $csc = Find-MiosPortalCsc
+        if (-not $csc) { Log-Warn ("portal_app: no csc.exe (%WINDIR%\Microsoft.NET\Framework64\v4.0.30319) -- link launcher not built; {0}" -f $fallback); return $null }
+        New-Item -ItemType Directory -Path $bin -Force -ErrorAction Stop | Out-Null
+        $mark = [ordered]@{ installed_by = 'mios-bootstrap'; source = $rel; source_sha256 = ''; built = (Get-Date).ToString('s') }
+        [IO.File]::WriteAllText($markPath, ($mark | ConvertTo-Json), $utf8)
+        $tmp = Join-Path $bin 'mios-portal-open.new.exe'
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction Stop }
+        $ErrorActionPreference = 'Continue'
+        $global:LASTEXITCODE = 0
+        try {
+            & $csc /nologo /target:winexe /optimize+ /r:System.Runtime.Serialization.dll "/out:$tmp" $src 2>&1 | ForEach-Object { Write-Log ("csc: {0}" -f $_) }
+        } catch {
+            Write-Log ("csc: {0}" -f $_.Exception.Message); $global:LASTEXITCODE = -1
+        }
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tmp -PathType Leaf)) {
+            Log-Warn ("portal_app: csc could not build the link launcher (exit {0}); {1}" -f $LASTEXITCODE, $fallback)
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+            return $null
+        }
+        Move-Item -LiteralPath $tmp -Destination $out -Force -ErrorAction Stop
+        $mark.source_sha256 = $srcHash
+        [IO.File]::WriteAllText($markPath, ($mark | ConvertTo-Json), $utf8)
+        Log-Ok ("portal_app: link launcher built: {0}" -f $out)
+    }
+    $schemes = @(@(Get-MiosPortalSetting -Key 'url_schemes' -Default @('http', 'https')) | ForEach-Object { "$_" } | Where-Object { $_ -match '^[a-z][a-z0-9+.-]*$' })
+    $types = @(@(Get-MiosPortalSetting -Key 'file_types' -Default @('.htm', '.html', '.xhtml', '.shtml', '.svg')) | ForEach-Object { "$_" } | Where-Object { $_ -match '^\.[A-Za-z0-9]+$' })
+    $cfg = [ordered]@{ exe = $Exe; app_ini = $AppIni; profile_dir = $ProfileDir; url_schemes = $schemes; file_types = $types }
+    $json = $cfg | ConvertTo-Json
+    $cfgPath = Join-Path $bin 'mios-portal-open.json'
+    if (-not (Test-Path -LiteralPath $cfgPath -PathType Leaf) -or [IO.File]::ReadAllText($cfgPath) -cne $json) { [IO.File]::WriteAllText($cfgPath, $json, $utf8) }
+    return $out
 }
 
 function Remove-MiosPortalRegistration {
@@ -1352,6 +1552,11 @@ function Remove-MiosPortalApp {
     # profile folder (user data) and anything without MiOS's mark stay.
     param([Parameter(Mandatory)][string]$StateRoot)
     $marker = "$(Get-MiosPortalSetting -Key 'marker_file' -Default '.mios-portal-app.json')"
+    $bin = Join-Path $StateRoot 'bin'
+    if (Test-Path -LiteralPath $bin) {
+        if (Remove-MiosPortalOwnedDir -Dir $bin -Marker $marker) { Log-Ok ("portal_app: removed the link launcher ({0})" -f $bin) }
+        else { Log-Warn ("portal_app: {0} was not created by MiOS (no {1}) -- left alone" -f $bin, $marker) }
+    }
     $statePath = Join-Path $StateRoot 'install-state.json'
     $st = $null
     if (Test-Path -LiteralPath $statePath -PathType Leaf) {
@@ -1430,6 +1635,7 @@ function Install-MiosPortalApp {
         $n++
         $out = Join-Path $stateRoot ('build-{0}-{1}' -f (Get-Date -Format 'yyyyMMddHHmmss'), $n)
         if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force -ErrorAction Stop }
+        if ($r.Kind -eq 'python' -and -not (Confirm-MiosPortalPillow -Runner $r)) { continue }
         Log-Ok ("portal_app: building the MiOS Portal app with {0} ..." -f $r.Label)
         $rc = Invoke-MiosPortalPacker -Runner $r -Packer $packer -Root $root -Verb 'build' -Dir $out
         if ($rc -ne 0) {
@@ -1522,7 +1728,7 @@ function Install-MiosPortalApp {
         $icon = if ("$($win.icon)") { Join-Path $target ("$($win.icon)" -replace '[\\/]+', [string][IO.Path]::DirectorySeparatorChar) } else { $null }
         $iconLoc = if ($icon -and (Test-Path -LiteralPath $icon -PathType Leaf)) { "$icon,0" } else { "$exe,0" }
         $state = [ordered]@{ install_dir = $target; exe = $exe; profile_dir = $profileDir; shortcut = $null; shortcut_backup = $null
-                             aumid = $aumid; owned_keys = @(); shared = @(); firefox_version = "$($man.firefox_version)" }
+                             aumid = $aumid; launcher = $null; owned_keys = @(); shared = @(); firefox_version = "$($man.firefox_version)" }
         $statePath = Join-Path $stateRoot 'install-state.json'
         if (Test-Path -LiteralPath $statePath -PathType Leaf) {
             try { $old = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json; if ($old.shortcut_backup) { $state.shortcut_backup = "$($old.shortcut_backup)" } } catch {}
@@ -1552,7 +1758,11 @@ function Install-MiosPortalApp {
         if ($win.taskbar_ids) {
             $tb = [pscustomobject]@{ key = "$($win.taskbar_ids.key)"; value_name = (Expand-MiosPortalPath "$($win.taskbar_ids.value_name)"); data = "$($win.taskbar_ids.data)" }
         }
-        $spec = Get-MiosPortalRegistrySpec -Exe $exe -OpenArgs $openArgs -Name $name -Aumid $aumid -Icon $iconLoc -TaskBar $tb
+        $appIni = ''; $wa = @($win.arguments | Where-Object { "$_" })
+        for ($i = 0; $i -lt $wa.Count - 1; $i++) { if ("$($wa[$i])" -eq '-app') { $appIni = Expand-MiosPortalPath "$($wa[$i + 1])" } }
+        $launcher = Install-MiosPortalLauncher -StateRoot $stateRoot -Exe $exe -AppIni $appIni -ProfileDir $profileDir -Marker $marker
+        $state.launcher = $launcher
+        $spec = Get-MiosPortalRegistrySpec -Exe $exe -OpenArgs $openArgs -Name $name -Aumid $aumid -Icon $iconLoc -TaskBar $tb -Launcher $launcher
         # A client / ProgID key that exists without MiOS's mark belongs to someone else: never stamp or overwrite it.
         $taken = @($spec.OwnedKeys | Where-Object { ($null -ne (Get-MiosPortalRegValue -Key $_ -Name '')) -and
                                                      ("$(Get-MiosPortalRegValue -Key $_ -Name 'MiOSOwned')" -ne 'mios-bootstrap') })

@@ -80,14 +80,18 @@ if verb == "build":
         if exe: os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         files[rel] = sha(p)
     code = 1 if mode == "nostart" else 0
-    put("firefox.exe", "#!/bin/sh\necho 'Mozilla Firefox %s (MiOS Portal fake)'\nexit %d\n" % (ver, code), exe=True)
+    # Like Firefox: "-app <ini>" as the first argument switches to that ini's identity (mode noidentity ignores it).
+    ident = "" if mode == "noidentity" else 'if [ "$1" = "-app" ] && [ -f "$2" ]; then echo "MiOS MiOS Portal %s"; exit %d; fi\n' % (ver, code)
+    put("firefox.exe", "#!/bin/sh\n" + ident + "echo 'Mozilla Firefox %s'\nexit %d\n" % (ver, code), exe=True)
+    put("browser/application.ini", "[App]\nVendor=MiOS\nName=MiOS Portal\n")
     put("browser/chrome/icons/default/main-window.ico", "ico " + ver)
     put("browser/defaults/preferences/mios-portal-windows.js", "// MiOS Portal %s\n" % ver)
     inst = "%LOCALAPPDATA%\\Programs\\MiOS Portal"
-    man = {"product": "MiOS Portal", "firefox_version": ver, "executable": "firefox.exe", "app_dir": "app",
+    ini = inst + "\\browser\\application.ini"
+    man = {"product": "MiOS Portal", "firefox_version": ver, "identity": {"vendor": "MiOS", "name": "MiOS Portal"}, "executable": "firefox.exe", "app_dir": "app",
            "files": files, "source_commit": "fixture",
            "windows": {"install_dir": inst, "profile_dir": "%APPDATA%\\MiOS Portal\\Profile", "shortcut_name": "MiOS Portal",
-                       "app_user_model_id": "MiOS.Portal", "arguments": ["-profile", "%APPDATA%\\MiOS Portal\\Profile"],
+                       "app_user_model_id": "MiOS.Portal", "arguments": ["-app", ini, "-profile", "%APPDATA%\\MiOS Portal\\Profile"],
                        "icon": "browser/chrome/icons/default/main-window.ico",
                        "taskbar_ids": {"key": "Software\\Mozilla\\Firefox\\TaskBarIDs", "value_name": inst, "data": "MiOS.Portal"},
                        "prefs_file": "browser/defaults/preferences/mios-portal-windows.js"}}
@@ -190,6 +194,13 @@ function Test-VerifyFailNoSwap([string]$Def, [string]$Root) {
     $null = Invoke-PortalProbe $Def $Root -Version '140.0'
     $r = Invoke-PortalProbe $Def $Root -Mode 'verify-fail' -Version '141.0'
     ($null -eq $r.error) -and ((Get-ExeVersion $p.exe) -eq '140.0') -and ($r.fail -match 'verify failed') -and (Get-StagingLeft $Root) -eq 0
+}
+function Test-IdentityProbeRollsBack([string]$Def, [string]$Root) {
+    # The new build exits 0 but does not load the MiOS application.ini identity: the probe refuses it.
+    $p = Get-P $Root
+    $null = Invoke-PortalProbe $Def $Root -Version '140.0'
+    $r = Invoke-PortalProbe $Def $Root -Mode 'noidentity' -Version '141.0'
+    ($null -eq $r.error) -and ((Get-ExeVersion $p.exe) -eq '140.0') -and ($r.fail -match 'did not start') -and ($r.ok -notmatch 'installed in')
 }
 function Test-StartFailRollsBack([string]$Def, [string]$Root) {
     $p = Get-P $Root
@@ -316,15 +327,15 @@ try {
     Assert-Condition 'app folder installed at the manifest install_dir with the MiOS marker' ((Get-ExeVersion $p.exe) -eq '140.0' -and (Get-Content -LiteralPath $p.marker -Raw | ConvertFrom-Json).installed_by -eq 'mios-bootstrap')
     Assert-Condition 'staging build folder cleaned, no previous copy left' ((Get-StagingLeft $root) -eq 0 -and -not (Test-Path -LiteralPath $p.prev))
     $lnk = Get-Lnk $p.lnk
-    Assert-Condition 'Start Menu shortcut -> <install>\firefox.exe -profile "<profile>"' ($lnk.target -eq $p.exe -and $lnk.args -ceq ('-profile "{0}"' -f $p.profile)) ($lnk | ConvertTo-Json -Compress)
+    Assert-Condition 'Start Menu shortcut -> <install>\firefox.exe -app "<install>\browser\application.ini" -profile "<profile>"' ($lnk.target -eq $p.exe -and $lnk.args -ceq ('-app "{0}" -profile "{1}"' -f (Join-Path $p.inst 'browser/application.ini'), $p.profile)) ($lnk | ConvertTo-Json -Compress)
     Assert-Condition 'shortcut carries AppUserModelID MiOS.Portal, the packed icon and the install folder' ($lnk.aumid -ceq 'MiOS.Portal' -and $lnk.icon -ceq ((Join-Path $p.inst 'browser/chrome/icons/default/main-window.ico') + ',0') -and $lnk.wd -eq $p.inst)
     Assert-Condition 'no -no-remote (a -profile instance coexists with a stock Firefox)' ($lnk.args -notmatch 'no-remote')
     Assert-Condition 'profile folder created' (Test-Path -LiteralPath $p.profile -PathType Container)
     Assert-Condition 'StartMenuInternet client key: name, MiOS mark, open command' ($r.reg[$smi][''] -eq 'MiOS Portal' -and $r.reg[$smi]['MiOSOwned'] -eq 'mios-bootstrap' -and
-        $r.reg["$smi\shell\open\command"][''] -ceq ('"{0}" -profile "{1}"' -f $p.exe, $p.profile))
+        $r.reg["$smi\shell\open\command"][''] -ceq ('"{0}" -app "{1}" -profile "{2}"' -f $p.exe, (Join-Path $p.inst 'browser/application.ini'), $p.profile))
     Assert-Condition 'Capabilities: http/https and .html -> MiOSPortalHTML, StartMenu points back' ($r.reg["$smi\Capabilities\URLAssociations"]['https'] -eq 'MiOSPortalHTML' -and
         $r.reg["$smi\Capabilities\URLAssociations"]['http'] -eq 'MiOSPortalHTML' -and $r.reg["$smi\Capabilities\FileAssociations"]['.html'] -eq 'MiOSPortalHTML' -and $r.reg["$smi\Capabilities\StartMenu"]['StartMenuInternet'] -eq 'MiOS Portal')
-    Assert-Condition 'ProgID opens URLs with -osint -url "%1" and carries the AppUserModelID' ($r.reg["$cls\shell\open\command"][''] -ceq ('"{0}" -profile "{1}" -osint -url "%1"' -f $p.exe, $p.profile) -and $r.reg["$cls\Application"]['AppUserModelId'] -eq 'MiOS.Portal')
+    Assert-Condition 'ProgID opens URLs with -osint -url "%1" and carries the AppUserModelID' ($r.reg["$cls\shell\open\command"][''] -ceq ('"{0}" -osint -url "%1"' -f $p.exe) -and $r.reg["$cls\Application"]['AppUserModelId'] -eq 'MiOS.Portal')
     Assert-Condition 'RegisteredApplications lists the Portal' ($r.reg['Software\RegisteredApplications']['MiOS Portal'] -eq "$smi\Capabilities")
     Assert-Condition 'TaskBarIDs maps the EXPANDED install folder to the AppUserModelID' ($r.reg['Software\Mozilla\Firefox\TaskBarIDs'][$p.inst] -eq 'MiOS.Portal')
     Assert-Condition 'default browser NOT forced (no UserChoice / Associations write)' (-not @($r.reg.Keys | Where-Object { $_ -match 'UserChoice|Shell\\Associations' }).Count)
@@ -341,6 +352,7 @@ try {
     Assert-Condition 'packer exits non-zero: previous install byte-identical, error logged, staging cleaned' (Test-BuildFailKeepsPrevious $definition (Join-Path $scratch 'buildfail'))
     Assert-Condition 'verify fails: no swap' (Test-VerifyFailNoSwap $definition (Join-Path $scratch 'verifyfail'))
     Assert-Condition 'new build does not start: previous restored, failed build kept for inspection' (Test-StartFailRollsBack $definition (Join-Path $scratch 'nostart'))
+    Assert-Condition 'new build exits 0 without the MiOS app identity (-app ini): refused, previous kept' (Test-IdentityProbeRollsBack $definition (Join-Path $scratch 'noidentity'))
     $root = Join-Path $scratch 'nostart-fresh'; $p = Get-P $root
     $r = Invoke-PortalProbe $definition $root -Mode 'nostart'
     Assert-Condition 'first install that does not start: nothing left installed, no shortcut' ($null -eq $r.error -and -not (Test-Path -LiteralPath $p.inst) -and -not (Test-Path -LiteralPath $p.lnk) -and $r.fail -match 'nothing installed')
@@ -387,7 +399,7 @@ try {
         @{ name = 'verify skipped'; find = "`$rc = Invoke-MiosPortalPacker -Runner `$r -Packer `$packer -Root `$root -Verb 'verify' -Dir `$out"; repl = '$rc = 0'; test = 'Test-VerifyFailNoSwap' },
         @{ name = 'build exit code ignored'; find = "`$rc = Invoke-MiosPortalPacker -Runner `$r -Packer `$packer -Root `$root -Verb 'build' -Dir `$out"; repl = "`$null = Invoke-MiosPortalPacker -Runner `$r -Packer `$packer -Root `$root -Verb 'build' -Dir `$out; `$rc = 0"; test = 'Test-BuildFailKeepsPrevious' },
         @{ name = 'no rollback when the new build does not start'; find = 'if ($hadPrev) { [IO.Directory]::Move($prev, $target) }'; repl = '$null = 0'; test = 'Test-StartFailRollsBack' },
-        @{ name = 'previous install deleted before the start probe'; find = '            if (-not (Test-MiosPortalStarts -Exe $exe)) {'; repl = '            if ($hadPrev) { Remove-Item -LiteralPath $prev -Recurse -Force }; if (-not (Test-MiosPortalStarts -Exe $exe)) {'; test = 'Test-StartFailRollsBack' },
+        @{ name = 'previous install deleted before the start probe'; find = '            if (-not (Test-MiosPortalStarts -Exe $exe -PreArgs $probePre -Expect $probeExpect)) {'; repl = '            if ($hadPrev) { Remove-Item -LiteralPath $prev -Recurse -Force }; if (-not (Test-MiosPortalStarts -Exe $exe -PreArgs $probePre -Expect $probeExpect)) {'; test = 'Test-StartFailRollsBack' },
         @{ name = 'foreign install folder overwritten'; find = 'if ((Test-Path -LiteralPath $target) -and -not (Test-MiosPortalOwned -Dir $target -Marker $marker) -and'; repl = 'if ($false -and'; test = 'Test-ForeignDirRefused' },
         @{ name = 'ownership-blind folder removal'; find = 'if (-not $empty -and -not (Test-MiosPortalOwned -Dir $Dir -Marker $Marker)) { return $false }'; repl = '$null = $empty'; test = 'Test-DisableKeepsForeignDir' },
         @{ name = 'foreign shortcut deleted instead of backed up'; find = 'Move-Item -LiteralPath $lnk -Destination $bk -ErrorAction Stop'; repl = 'Remove-Item -LiteralPath $lnk -Force'; test = 'Test-ForeignShortcutBackedUp' },
@@ -398,6 +410,8 @@ try {
         @{ name = 'code default drifts from mios.toml'; find = "-Key 'start_timeout_s' -Default 60"; repl = "-Key 'start_timeout_s' -Default 30"; test = 'Test-DefaultsMatchToml' },
         @{ name = 'foreign registry key taken over on install'; find = 'if ($taken.Count -and'; repl = 'if ($false -and'; test = 'Test-ForeignRegKeyKept' },
         @{ name = 'no-record disable forgets the registry'; find = 'owned_keys = @($smi, $cls); shared = $shared }'; repl = 'owned_keys = @(); shared = @() }'; test = 'Test-DisableNoRecordRegistry' },
+        @{ name = 'start probe ignores the MiOS identity'; find = 'if ($Expect -and "$($out.Result)" -notlike "*$Expect*")'; repl = 'if ($false)'; test = 'Test-IdentityProbeRollsBack' },
+        @{ name = 'start probe without -app'; find = "`$probePre = @('-app', (Expand-MiosPortalPath"; repl = "`$null = @('-app', (Expand-MiosPortalPath"; test = 'Test-IdentityProbeRollsBack' },
         @{ name = 'WSL paths not mapped'; find = "if (`$Runner.Kind -eq 'wsl') { ConvertTo-MiosPortalWslPath"; repl = "if (`$false) { ConvertTo-MiosPortalWslPath"; test = 'Test-WslCommand' }
     )
     $i = 0

@@ -1732,7 +1732,8 @@ repair_interval_minutes = 15
 enable           = true
 packer           = "usr/libexec/mios/mios-portal-winpack"   # in the MiOS checkout; run with --root <checkout>
 python           = ["py -3", "python", "python3"]           # first one on PATH (the WindowsApps Store alias is skipped)
-wsl_fallback     = true        # no Windows Python, or its build failed: run the packer in [bootstrap].dev_distro
+ensure_pillow    = true        # the packer needs Pillow (icons): missing in that Python -> <python> -m pip install --user pillow; false = skip that Python
+wsl_fallback     = true        # no Windows Python, or its build failed: run the packer in [bootstrap].dev_distro (that name when `wsl -l -q` lists it, else the ONE listed distro containing it, e.g. podman-MiOS-DEV; two matches = skipped)
 wsl_python       = "python3"   # the interpreter inside that distro (paths are passed as /mnt/<drive>/...)
 state_dir        = "%LOCALAPPDATA%\\MiOS\\portal-app"     # staging builds, failed-app, shortcut-backup, install-state.json
 marker_file      = ".mios-portal-app.json"                  # written into the install folder: MiOS created it
@@ -1744,6 +1745,13 @@ prog_id          = "MiOSPortalHTML"                         # HKCU\Software\Clas
 description      = "MiOS Portal -- the MiOS desktop's web portal (Gecko)"
 url_schemes      = ["http", "https"]
 file_types       = [".htm", ".html", ".xhtml", ".shtml", ".svg"]
+# Links / files Windows opens with the Portal: Firefox takes -osint only as exactly <exe> -osint -url <arg> (no -app /
+# -profile), which starts a stock Firefox with a new Mozilla profile. So the ProgID runs the MiOS link launcher instead,
+# compiled at install time from this C# source with the csc.exe of .NET Framework 4 into <state_dir>\bin (with a JSON
+# config and marker_file). It takes ONE argument -- an absolute URL whose scheme is in url_schemes, or an existing local
+# file whose extension is in file_types; never a leading '-', a double quote or a control character -- and starts
+# <exe> -app <ini> -profile <profile_dir> -url <url>, so the running Portal opens it. No csc: the -osint command, warned.
+launcher_source  = "src/mios-portal-open.cs"                # bootstrap checkout first, then the MiOS checkout
 
 [agent_pipe]
 tool_max_iters = 15

@@ -1,6 +1,9 @@
 # tests/test_install_zen_chrome.ps1
-# Two-sided tests for the Windows MiOS Portal App chrome in src/install-host-tools.ps1
-# (Configure-MiosBrowserAI -> Find-MiosZenInstallDir / Install-MiosZenChrome).
+# Two-sided tests for the OPT-IN MiOS chrome in Zen in src/install-host-tools.ps1
+# (Configure-MiosBrowserAI -> Find-MiosZenInstallDir / Install-MiosZenChrome). Zen is not the
+# Windows MiOS Portal App (that is Install-MiosPortalApp: tests/test_install_portal_app.ps1):
+# [browser_ai].mios_chrome defaults to false in the code and in mios.toml, and the cases below
+# that exercise the chrome opt in explicitly.
 #
 # Runs the REAL production functions (taken from the script's AST) against a scratch
 # tree: fake %LOCALAPPDATA% / %APPDATA% / %ProgramFiles% roots holding an empty zen.exe,
@@ -17,6 +20,8 @@
 # override, winget portable folder), unsafe cfg name refused, missing source handled.
 # Byte identity: the bootstrap mirror equals the MiOS render (-MiosRoot, default the
 # sibling ../MiOS checkout; SKIP is reported, never counted as a pass).
+# Default: with no SSOT value the chrome is off (nothing written, no repair task) and mios.toml
+# says false; mutant 'code default back on' must be caught.
 # Negative side: production mutants (no idempotency check, no backup, ownership-blind
 # off-switch for the stub and for the cfg, no source render check, no Twilight preference) must each be caught by the matching assertion.
 #
@@ -54,7 +59,7 @@ $mirrorSha = Get-Sha $mirror
 
 # One Configure-MiosBrowserAI run in a fresh or reused fake Windows tree.
 function Invoke-ChromeProbe {
-    param([string]$Definition, [string]$Root, [hashtable]$Toml = @{}, [string[]]$RegistryDirs = @(), [string]$Shadow = $shadow, [hashtable]$Tasks = @{}, [switch]$TaskDenied)
+    param([string]$Definition, [string]$Root, [hashtable]$Toml = @{}, [string[]]$RegistryDirs = @(), [string]$Shadow = $shadow, [hashtable]$Tasks = @{}, [switch]$TaskDenied, [switch]$CodeDefault)
     $saved = @{}
     foreach ($n in @('APPDATA', 'LOCALAPPDATA', 'ProgramFiles', 'ProgramFiles(x86)')) { $saved[$n] = [Environment]::GetEnvironmentVariable($n, 'Process') }
     $state = @{ ok = [Collections.Generic.List[string]]::new(); warn = [Collections.Generic.List[string]]::new(); tasks = $Tasks }
@@ -86,6 +91,8 @@ function Invoke-ChromeProbe {
                 'browser_ai|enable' { return 'true' }
                 'browser_ai|package' { return 'Zen-Team.Zen-Browser.Twilight' }
                 'browser_ai|provider_url' { return 'http://fixture.invalid/v1' }
+                # The chrome is opt-in; these cases opt in unless they test the code's own default.
+                'browser_ai|mios_chrome' { if ($CodeDefault) { return $Default } else { return 'true' } }
                 default { return $Default }
             }
         }
@@ -138,6 +145,13 @@ function Test-MachineTask([string]$Def, [string]$Root) {
         (Test-Path -LiteralPath (Join-Path $stash 'repair.ps1')) -and -not (Test-Path -LiteralPath (Join-Path $Root 'LocalAppData/MiOS/zen-chrome'))
 }
 
+function Test-DefaultOff([string]$Def, [string]$Root) {
+    # No [browser_ai].mios_chrome value anywhere: Zen keeps its own chrome, no repair task, AI sidebar still wired.
+    $zen = New-ZenDir (Join-Path $Root 'LocalAppData/Programs/Zen Twilight'); $p = Get-Paths $zen
+    $r = Invoke-ChromeProbe $Def $Root -CodeDefault
+    ($null -eq $r.error) -and -not (Test-Path -LiteralPath $p.cfg) -and -not (Test-Path -LiteralPath $p.stub) -and ($r.tasks.Count -eq 0) -and
+        (Test-Path -LiteralPath $p.policy) -and ($r.ok -match 'nothing of MiOS') -and -not $r.user_js.Contains('toolkit.legacyUserProfileCustomizations.stylesheets')
+}
 function Test-Idempotent([string]$Def, [string]$Root) {
     $zen = New-ZenDir (Join-Path $Root 'LocalAppData/Programs/Zen Twilight'); $p = Get-Paths $zen
     $null = Invoke-ChromeProbe $Def $Root
@@ -214,6 +228,12 @@ try {
         Write-Host "  [-] SKIP: no MiOS checkout at $MiosRoot (pass -MiosRoot); byte identity NOT verified" -ForegroundColor DarkYellow
         $script:skipped++
     }
+
+    Write-Host "`n[1b] default: Zen keeps its own chrome (Zen is not the Portal App)" -ForegroundColor Yellow
+    Assert-Condition 'no SSOT value: chrome off, no repair task, AI-sidebar policy still written' (Test-DefaultOff $definition (Join-Path $scratch 'default-off'))
+    $tomlText = [IO.File]::ReadAllText((Join-Path $repoRoot 'mios.toml'))
+    $mBody = [regex]::Match($tomlText, '(?ms)^\[browser_ai\][ \t]*\r?\n(?<b>.*?)(?=^\[[^\]]+\]|\z)').Groups['b'].Value
+    Assert-Condition 'mios.toml [browser_ai].mios_chrome = false' ($mBody -match '(?m)^mios_chrome\s*=\s*false\b')
 
     Write-Host "`n[2] fresh install into a winget user-scope Zen Twilight folder" -ForegroundColor Yellow
     $root = Join-Path $scratch 'fresh'
@@ -342,6 +362,7 @@ try {
 
     Write-Host "`n[8] negative side: production mutants must be caught" -ForegroundColor Yellow
     $mutants = @(
+        @{ name = 'code default back on'; find = "-Key 'mios_chrome' -Default 'false'"; repl = "-Key 'mios_chrome' -Default 'true'"; test = 'Test-DefaultOff' },
         @{ name = 'no idempotency check'; find = '[Convert]::ToBase64String($have) -cne [Convert]::ToBase64String($want)'; repl = '$true'; test = 'Test-Idempotent' },
         @{ name = 'no foreign backup'; find = 'Copy-Item -LiteralPath $f -Destination "$f.mios-backup" -ErrorAction Stop'; repl = '$null = 0'; test = 'Test-ForeignBackup' },
         @{ name = 'ownership-blind off-switch'; find = 'if (& $isOurStub $stubPath) {'; repl = 'if (Test-Path -LiteralPath $stubPath) {'; test = 'Test-OffForeignOnly' },

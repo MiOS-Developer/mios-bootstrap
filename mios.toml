@@ -1692,13 +1692,14 @@ prefs = [
     "browser.ml.pageAssist.enabled|bool|true",    # page-assist AI
     "browser.ml.linkPreview.enabled|bool|true",   # AI link previews
 ]
-# The Windows MiOS Portal App: Zen with the MiOS Portal's chrome (the Linux Portal's panels, glass, resize/snap,
-# terminal, fill mode and <meta name="mios-portal"> page contract), from the same rendered file. The installer copies
-# chrome_source (mirrored from mios.git per its [bootstrap.sync]) into Zen's INSTALL folder as MiOS
-# [browser.zen].autoconfig_file and writes defaults\pref\autoconfig.js naming it. Re-applied on every run, because
-# a Zen update can replace the install folder. false = Zen's own chrome: removes only the files MiOS wrote and
-# restores any autoconfig.js it had backed up (*.mios-backup).
-mios_chrome   = true
+# Zen is NOT the Windows MiOS Portal App (that is [portal_app] below: the real MiOS Portal). mios_chrome is an
+# opt-in that puts the Linux Portal's chrome file into Zen anyway: the installer copies chrome_source (mirrored from
+# mios.git per its [bootstrap.sync]) into Zen's INSTALL folder as MiOS [browser.zen].autoconfig_file and writes
+# defaults\pref\autoconfig.js naming it, re-applied on every run because a Zen update can replace the install
+# folder. false (the default) = Zen's own chrome: removes only the files MiOS wrote and restores any autoconfig.js it
+# had backed up (*.mios-backup). The AI-sidebar prefs above (user.js + distribution\policies.json) stay either way:
+# they are Zen's MiOS AI wiring, not the Portal.
+mios_chrome   = false
 chrome_source = "src/mios-portal/install/mios-autoconfig.cfg"
 install_dir   = ""   # override: Zen's install folder (env vars expand); empty = registry, then %LOCALAPPDATA%\Programs, %ProgramFiles%
 # user.js prefs the chrome needs on Windows (only while mios_chrome = true). One line: the installer's TOML reader
@@ -1708,10 +1709,41 @@ chrome_prefs  = ["toolkit.legacyUserProfileCustomizations.stylesheets|bool|true"
 # A Zen update replaces its install folder and drops the MiOS files (seen live on the X570, Dec 11). With the chrome on,
 # the installer registers a scheduled task that puts them back (from a stash beside it) at startup, at logon and every
 # repair_interval_minutes: SYSTEM with the stash under %ProgramFiles%\MiOS for a machine-scope Zen (needs the elevated
-# run), the current user with the stash under %LOCALAPPDATA%\MiOS for a per-user Zen. false removes task and stash.
+# run), the current user with the stash under %LOCALAPPDATA%\MiOS for a per-user Zen. Chrome off (the default) or false
+# here removes task and stash.
 repair_task             = true
 repair_task_name        = "MiOS Zen chrome repair"
 repair_interval_minutes = 15
+
+# The Windows MiOS Portal App: the REAL MiOS Portal -- Gecko (Mozilla's Windows release of the latest Firefox) with the
+# same SSOT-rendered src/mios-portal tree the Linux Portal ships (chrome = MiOS portal-autoconfig.cfg.tmpl render,
+# desktop glass from [desktop.hyprland.hyprglass.presets.mios]). MiOS's packer builds it from the MiOS checkout:
+#   <python> <checkout>\<packer> build --out <state_dir>\build-* --root <checkout>, then verify --dir <same>.
+# Where it goes and how it starts come from MiOS [desktop.portal.gecko.windows] through the packer's manifest.json
+# (install_dir, profile_dir, shortcut_name, app_user_model_id, arguments, icon, taskbar_ids). The installer swaps the
+# verified build in atomically, keeps the previous install until the new one starts (start_probe_args), writes the
+# Start Menu shortcut (AppUserModelID set on it) and registers the app under HKCU StartMenuInternet +
+# RegisteredApplications so Windows lists it as a browser -- it never makes it the default (that is the user's choice).
+# A "<shortcut_name>" shortcut that points elsewhere (e.g. the old WebView2 frameless build) is backed up under
+# state_dir\shortcut-backup; the old build itself stays on disk. false = removes only what MiOS installed (folders
+# carrying marker_file, registry keys carrying MiOSOwned, the shortcut while it points at MiOS's exe; a backed-up
+# shortcut is put back). The profile folder is user data and is never removed.
+[portal_app]
+enable           = true
+packer           = "usr/libexec/mios/mios-portal-winpack"   # in the MiOS checkout; run with --root <checkout>
+python           = ["py -3", "python", "python3"]           # first one on PATH (the WindowsApps Store alias is skipped)
+wsl_fallback     = true        # no Windows Python, or its build failed: run the packer in [bootstrap].dev_distro
+wsl_python       = "python3"   # the interpreter inside that distro (paths are passed as /mnt/<drive>/...)
+state_dir        = "%LOCALAPPDATA%\\MiOS\\portal-app"     # staging builds, failed-app, shortcut-backup, install-state.json
+marker_file      = ".mios-portal-app.json"                  # written into the install folder: MiOS created it
+start_probe_args = ["--version"]                            # the new install must exit 0 with these before the old one goes
+start_timeout_s  = 60
+register_browser = true
+client_key       = "MiOS Portal"                            # HKCU\Software\Clients\StartMenuInternet\<client_key>
+prog_id          = "MiOSPortalHTML"                         # HKCU\Software\Classes\<prog_id> (links and pages open in the Portal)
+description      = "MiOS Portal -- the MiOS desktop's web portal (Gecko)"
+url_schemes      = ["http", "https"]
+file_types       = [".htm", ".html", ".xhtml", ".shtml", ".svg"]
 
 [agent_pipe]
 tool_max_iters = 15

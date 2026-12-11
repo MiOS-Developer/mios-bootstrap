@@ -83,7 +83,11 @@ function Invoke_MiOSFieldProvision() {
     echo -e "\033[32m[MiOS-Field] Executing verb: provision\033[0m"
     echo "Provisioning models from MiOS-Data..."
     local drive="${1:-/mnt/usb}"
-    local targetDir="${2:-/usr/share/mios/vllm/model}"
+    # Weights go to the mutable state tree the heavy AI lane mounts
+    # (ConditionPathExists=/var/lib/mios/vllm/model/config.json in MiOS mios.toml);
+    # /usr/share/mios/vllm/model is read-only on a bootc host. DESTDIR stages into
+    # an alternate root (offline target mounts, tests). No SSOT key names this path yet.
+    local targetDir="${2:-${DESTDIR%/}/var/lib/mios/vllm/model}"
     local modelsSource="$drive/MiOS-Data/models"
     [[ -f "$modelsSource/models.json" ]] || { echo "No model inventory found on $drive." >&2; return 1; }
     python3 - "$modelsSource" "$targetDir" <<'PY'

@@ -285,6 +285,104 @@ try {
     }
 }
 
+# -------------------------------------------------------------------------
+# Test Suite 8: Offline model provision + Linux launcher verb parity (field-gap rows 2, 9)
+# -------------------------------------------------------------------------
+Write-Host "`n[Suite 8] Provision lands verified weights under var/lib/mios/vllm/model; MiOS-Field.sh rejects unknown verbs" -ForegroundColor Yellow
+function New-TestModelDrive {
+    param([string]$Root, [switch]$BadHash)
+    $models = Join-Path $Root 'MiOS-Data/models'
+    $null = New-Item -ItemType Directory -Force -Path $models
+    $catalog = @()
+    foreach ($entry in @(@{ n = 'config.json'; t = '{"architectures":["FixtureForCausalLM"]}' }, @{ n = 'model.safetensors'; t = ('fixture-weights-' + [guid]::NewGuid().ToString('N')) })) {
+        $path = Join-Path $models $entry.n
+        [IO.File]::WriteAllText($path, $entry.t, [Text.UTF8Encoding]::new($false))
+        $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLower()
+        if ($BadHash) { $hash = ('0' * 64) }
+        $catalog += [ordered]@{ name = $entry.n; size_bytes = (Get-Item -LiteralPath $path).Length; sha256 = $hash }
+    }
+    $inventory = [ordered]@{ staged_count = $catalog.Count; catalog = $catalog } | ConvertTo-Json -Depth 4
+    [IO.File]::WriteAllText((Join-Path $models 'models.json'), $inventory, [Text.UTF8Encoding]::new($false))
+    return $models
+}
+function Test-ProvisionedModels {
+    param([string]$SourceDir, [string]$TargetDir)
+    foreach ($name in @('config.json', 'model.safetensors')) {
+        $dst = Join-Path $TargetDir $name
+        if (-not (Test-Path -LiteralPath $dst -PathType Leaf)) { return $false }
+        if ((Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath (Join-Path $SourceDir $name) -Algorithm SHA256).Hash) { return $false }
+    }
+    return $true
+}
+$suite8 = Join-Path ([System.IO.Path]::GetTempPath()) ("mios_test_provision_" + [System.Guid]::NewGuid().ToString("N"))
+$savedDestDir = $env:DESTDIR
+try {
+    $bashCmd = Get-Command bash -ErrorAction SilentlyContinue
+    $fieldSh = Join-Path $PSScriptRoot "..\field\MiOS-Field.sh"
+    $driveOk = Join-Path $suite8 'drive-ok'
+    $driveBad = Join-Path $suite8 'drive-bad'
+    $srcOk = New-TestModelDrive -Root $driveOk
+    $null = New-TestModelDrive -Root $driveBad -BadHash
+
+    # psm1: default target under the -Root override.
+    $psRoot = Join-Path $suite8 'ps-root'
+    $psRes = Invoke-MiOSFieldProvision -DriveLetter $driveOk -Root $psRoot 6>$null
+    $psTarget = Join-Path $psRoot 'var/lib/mios/vllm/model'
+    Assert-Condition "psm1 provision returns success" ($psRes -eq $true)
+    Assert-Condition "psm1 provision lands hash-identical weights under var/lib/mios/vllm/model" (Test-ProvisionedModels -SourceDir $srcOk -TargetDir $psTarget)
+    Assert-Condition "psm1 provision writes nothing under read-only usr/share" (-not (Test-Path -LiteralPath (Join-Path $psRoot 'usr')))
+    $psBadRoot = Join-Path $suite8 'ps-bad-root'
+    $psBad = Invoke-MiOSFieldProvision -DriveLetter $driveBad -Root $psBadRoot 6>$null
+    Assert-Condition "psm1 provision refuses a sha256 mismatch and copies nothing" ($psBad -eq $false -and -not (Test-Path -LiteralPath $psBadRoot))
+
+    if (-not $bashCmd) {
+        Assert-Condition "bash available for MiOS-Field.sh checks" $false "bash not on PATH"
+    } else {
+        # field.sh: default target under DESTDIR.
+        $shRoot = Join-Path $suite8 'sh-root'
+        $env:DESTDIR = $shRoot
+        & bash $fieldSh provision $driveOk *>$null
+        $shRc = $LASTEXITCODE
+        Assert-Condition "MiOS-Field.sh provision exits 0 ($shRc)" ($shRc -eq 0)
+        Assert-Condition "MiOS-Field.sh provision lands hash-identical weights under var/lib/mios/vllm/model" (Test-ProvisionedModels -SourceDir $srcOk -TargetDir (Join-Path $shRoot 'var/lib/mios/vllm/model'))
+        Assert-Condition "MiOS-Field.sh provision writes nothing under read-only usr/share" (-not (Test-Path -LiteralPath (Join-Path $shRoot 'usr')))
+        $shBadRoot = Join-Path $suite8 'sh-bad-root'
+        $env:DESTDIR = $shBadRoot
+        & bash $fieldSh provision $driveBad *>$null
+        $shBadRc = $LASTEXITCODE
+        Assert-Condition "MiOS-Field.sh provision refuses a sha256 mismatch and copies nothing ($shBadRc)" ($shBadRc -ne 0 -and -not (Test-Path -LiteralPath $shBadRoot))
+        $env:DESTDIR = $savedDestDir
+
+        # Launcher verbs against a copied tree whose installer is a recording stub.
+        $tree = Join-Path $suite8 'tree'
+        $null = New-Item -ItemType Directory -Force -Path (Join-Path $tree 'field/lib'), (Join-Path $tree 'installation')
+        Copy-Item -LiteralPath $fieldSh -Destination (Join-Path $tree 'field/MiOS-Field.sh')
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\field\lib\field.sh') -Destination (Join-Path $tree 'field/lib/field.sh')
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\installation\mios-common.sh') -Destination (Join-Path $tree 'installation/mios-common.sh')
+        $marker = Join-Path $suite8 'installer-ran.txt'
+        [IO.File]::WriteAllText((Join-Path $tree 'installation/mios-install.sh'), ("#!/usr/bin/env bash`nprintf '%s\n' `"`$*`" >> '" + $marker + "'`n"), [Text.UTF8Encoding]::new($false))
+        $treeSh = Join-Path $tree 'field/MiOS-Field.sh'
+
+        $bogusErr = & bash $treeSh bogus-verb 2>&1 | Out-String
+        $bogusRc = $LASTEXITCODE
+        Assert-Condition "MiOS-Field.sh bogus-verb exits non-zero ($bogusRc)" ($bogusRc -ne 0)
+        Assert-Condition "MiOS-Field.sh bogus-verb prints usage with the verb list" ($bogusErr -match 'Unknown verb: bogus-verb' -and $bogusErr -match 'Valid verbs: flash, live, stage')
+        Assert-Condition "MiOS-Field.sh bogus-verb never runs installation/mios-install.sh" (-not (Test-Path -LiteralPath $marker))
+
+        & bash $treeSh wsl 2>&1 | Out-Null
+        $wslRc = $LASTEXITCODE
+        Assert-Condition "MiOS-Field.sh wsl is a Windows-only error, non-zero, no installer ($wslRc)" ($wslRc -ne 0 -and -not (Test-Path -LiteralPath $marker))
+
+        & bash $treeSh flash --dry-run 2>&1 | Out-Null
+        $flashRc = $LASTEXITCODE
+        $ran = if (Test-Path -LiteralPath $marker) { (Get-Content -LiteralPath $marker -Raw).Trim() } else { '' }
+        Assert-Condition "MiOS-Field.sh flash hands 'flash' to the installer like MiOS-Field.ps1 ($flashRc, '$ran')" ($flashRc -eq 0 -and $ran -ceq 'flash --dry-run')
+    }
+} finally {
+    $env:DESTDIR = $savedDestDir
+    if (Test-Path -LiteralPath $suite8) { Remove-Item -LiteralPath $suite8 -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 Write-Host "`n==========================================================" -ForegroundColor Cyan
 Write-Host "  Test Summary: Passed = $passedCount, Failed = $failedCount" -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan

@@ -96,14 +96,18 @@ function Invoke-MiOSFieldProvision {
         [Parameter(Position = 0)]
         [string]$DriveLetter = "D",
         [Parameter()]
-        [string]$TargetDir = ""
+        [string]$TargetDir = "",
+        [Parameter()]
+        [string]$Root = "C:\MiOS"
     )
     Write-Host "[MiOS-Field] Executing verb: provision" -ForegroundColor Green
     Write-Host "Provisioning models from MiOS-Data..."
     $cleanLetter = $DriveLetter.TrimEnd(':\')
     $drivePath = if ($DriveLetter.Contains('\') -or $DriveLetter.Contains('/')) { $DriveLetter } else { "${cleanLetter}:\" }
     $modelsSource = Join-Path $drivePath "MiOS-Data\models"
-    $modelsTarget = if ($TargetDir) { $TargetDir } else { "C:\MiOS\usr\share\mios\vllm\model" }
+    # Weights go to the mutable state tree the heavy AI lane mounts
+    # (/var/lib/mios/vllm/model); usr/share is read-only on a bootc host.
+    $modelsTarget = if ($TargetDir) { $TargetDir } else { Join-Path $Root 'var/lib/mios/vllm/model' }
     $inventoryPath = Join-Path $modelsSource 'models.json'
     if (-not (Test-Path -LiteralPath $inventoryPath)) {
         Write-Host "No model inventory found on $drivePath." -ForegroundColor Red

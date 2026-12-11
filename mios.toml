@@ -1705,6 +1705,13 @@ install_dir   = ""   # override: Zen's install folder (env vars expand); empty =
 # does not read multi-line arrays. zen.view.compact.enable-at-startup is deliberately absent: compact mode is the
 # Portal's fill mode, which MiOS [desktop.portal.gecko.layout].fill_mode_default decides.
 chrome_prefs  = ["toolkit.legacyUserProfileCustomizations.stylesheets|bool|true", "browser.tabs.allow_transparent_browser|bool|true", "zen.theme.acrylic-elements|bool|true"]
+# A Zen update replaces its install folder and drops the MiOS files (seen live on the X570, Dec 11). With the chrome on,
+# the installer registers a scheduled task that puts them back (from a stash beside it) at startup, at logon and every
+# repair_interval_minutes: SYSTEM with the stash under %ProgramFiles%\MiOS for a machine-scope Zen (needs the elevated
+# run), the current user with the stash under %LOCALAPPDATA%\MiOS for a per-user Zen. false removes task and stash.
+repair_task             = true
+repair_task_name        = "MiOS Zen chrome repair"
+repair_interval_minutes = 15
 
 [agent_pipe]
 tool_max_iters = 15

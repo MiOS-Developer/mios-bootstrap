@@ -320,6 +320,7 @@ function Invoke-MiosBrowserPolicyProbe {
             }
         }
         function Get-Process { [CmdletBinding()] param([string]$Name) }
+        function Get-ScheduledTask { [CmdletBinding()] param([string]$TaskName) }
         function Log-Ok { param([string]$Message) $probeState.ok.Add($Message) }
         function Log-Warn { param([string]$Message) $probeState.warnings.Add($Message) }
         function New-Item {
@@ -511,7 +512,7 @@ try {
     # Configure-MiosBrowserAI plus the Zen install-folder/chrome helpers it calls
     # (their own cases: tests/test_install_zen_chrome.ps1). The chrome is off in this
     # probe so these policy cases see only the policy path.
-    $helperNames = @('Expand-MiosPortRefs', 'Get-MiosZenRegistryInstallDirs', 'Find-MiosZenInstallDir', 'Resolve-MiosZenChromeSource', 'Install-MiosZenChrome')
+    $helperNames = @('Expand-MiosPortRefs', 'Register-MiosZenChromeRepair', 'Get-MiosZenRegistryInstallDirs', 'Find-MiosZenInstallDir', 'Resolve-MiosZenChromeSource', 'Install-MiosZenChrome')
     $helpers = @($tree.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $helperNames -contains $node.Name }, $true))
     Assert-Condition 'browser helpers present in production' ($helpers.Count -eq $helperNames.Count) ("found $($helpers.Count)")
     $definition = (@($browser) + $helpers | ForEach-Object { $_.Extent.Text }) -join "`n`n"

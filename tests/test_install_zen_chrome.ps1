@@ -41,7 +41,7 @@ function Get-Sha([string]$Path) { (Get-FileHash -Algorithm SHA256 -LiteralPath $
 
 $tokens = $null; $parseErrors = $null
 $tree = [Management.Automation.Language.Parser]::ParseFile($target, [ref]$tokens, [ref]$parseErrors)
-$names = @('Configure-MiosBrowserAI', 'Expand-MiosPortRefs', 'Get-MiosZenRegistryInstallDirs', 'Find-MiosZenInstallDir', 'Resolve-MiosZenChromeSource', 'Install-MiosZenChrome')
+$names = @('Configure-MiosBrowserAI', 'Expand-MiosPortRefs', 'Register-MiosZenChromeRepair', 'Get-MiosZenRegistryInstallDirs', 'Find-MiosZenInstallDir', 'Resolve-MiosZenChromeSource', 'Install-MiosZenChrome')
 $fns = @($tree.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $n.Name }, $true))
 if ($parseErrors.Count -or $fns.Count -ne $names.Count) { Write-Error "production functions missing or unparsable ($($fns.Count)/$($names.Count))"; exit 1 }
 $definition = ($fns | ForEach-Object { $_.Extent.Text }) -join "`n`n"
@@ -54,10 +54,10 @@ $mirrorSha = Get-Sha $mirror
 
 # One Configure-MiosBrowserAI run in a fresh or reused fake Windows tree.
 function Invoke-ChromeProbe {
-    param([string]$Definition, [string]$Root, [hashtable]$Toml = @{}, [string[]]$RegistryDirs = @(), [string]$Shadow = $shadow)
+    param([string]$Definition, [string]$Root, [hashtable]$Toml = @{}, [string[]]$RegistryDirs = @(), [string]$Shadow = $shadow, [hashtable]$Tasks = @{}, [switch]$TaskDenied)
     $saved = @{}
     foreach ($n in @('APPDATA', 'LOCALAPPDATA', 'ProgramFiles', 'ProgramFiles(x86)')) { $saved[$n] = [Environment]::GetEnvironmentVariable($n, 'Process') }
-    $state = @{ ok = [Collections.Generic.List[string]]::new(); warn = [Collections.Generic.List[string]]::new() }
+    $state = @{ ok = [Collections.Generic.List[string]]::new(); warn = [Collections.Generic.List[string]]::new(); tasks = $Tasks }
     try {
         $env:LOCALAPPDATA = Join-Path $Root 'LocalAppData'; $env:APPDATA = Join-Path $Root 'AppData'
         $env:ProgramFiles = Join-Path $Root 'ProgramFiles'; ${env:ProgramFiles(x86)} = Join-Path $Root 'ProgramFilesx86'
@@ -68,6 +68,15 @@ function Invoke-ChromeProbe {
         function winget { if ($args[0] -ne 'list') { throw 'probe refused a package install' }; $global:LASTEXITCODE = 0; 'Zen-Team.Zen-Browser.Twilight' }
         function Get-Process { [CmdletBinding()] param([string]$Name) }
         function Log-Ok { param([string]$Message) $state.ok.Add($Message) }
+        function Get-ScheduledTask { [CmdletBinding()] param([string]$TaskName) if ($state.tasks.ContainsKey($TaskName)) { [pscustomobject]@{ TaskName = $TaskName } } }
+        function Unregister-ScheduledTask { [CmdletBinding(SupportsShouldProcess)] param([string]$TaskName) $state.tasks.Remove($TaskName) }
+        function New-ScheduledTaskAction { [CmdletBinding()] param([string]$Execute, [string]$Argument) [pscustomobject]@{ Execute = $Execute; Argument = $Argument } }
+        function New-ScheduledTaskTrigger { [CmdletBinding()] param([switch]$AtStartup, [switch]$AtLogOn, [switch]$Once, $At, $RepetitionInterval)
+            [pscustomobject]@{ Kind = $(if ($AtStartup) { 'startup' } elseif ($AtLogOn) { 'logon' } else { 'repeat' }); Every = $RepetitionInterval } }
+        function New-ScheduledTaskPrincipal { [CmdletBinding()] param([string]$UserId, [string]$LogonType, [string]$RunLevel) [pscustomobject]@{ UserId = $UserId; RunLevel = $RunLevel } }
+        function Register-ScheduledTask { [CmdletBinding()] param([string]$TaskName, $Action, $Trigger, $Principal, [switch]$Force)
+            if ($TaskDenied) { throw [UnauthorizedAccessException]::new('fixture task access denied') }
+            $state.tasks[$TaskName] = [pscustomobject]@{ Action = $Action; Triggers = @($Trigger); Principal = $Principal } }
         function Log-Warn { param([string]$Message) $state.warn.Add($Message) }
         function Get-MiosTomlValue {
             param($Section, $Key, $Default)
@@ -86,7 +95,7 @@ function Invoke-ChromeProbe {
         try { Configure-MiosBrowserAI } catch { $err = $_.Exception.Message }
         $uj = Join-Path $env:APPDATA 'zen/Profiles/fixture/user.js'
         [pscustomobject]@{
-            error = $err; ok = ($state.ok -join "`n"); warn = ($state.warn -join "`n")
+            error = $err; ok = ($state.ok -join "`n"); warn = ($state.warn -join "`n"); tasks = $state.tasks
             user_js = if (Test-Path -LiteralPath $uj) { [IO.File]::ReadAllText($uj) } else { '' }
         }
     } finally {
@@ -107,6 +116,28 @@ $foreignStub = "pref(`"general.config.filename`", `"corp.cfg`");`n"
 $foreignCfg = "// corp policy`nlockPref(`"corp.setting`", true);`n"
 
 # Scenario helpers shared by the positive cases and the mutants: each returns $true when the behaviour holds.
+function Test-RepairRestores([string]$Def, [string]$Root) {
+    # Install, simulate Zen's updater wiping the MiOS files, run the generated repair.ps1 for real.
+    $zen = New-ZenDir (Join-Path $Root 'LocalAppData/Programs/Zen Twilight'); $p = Get-Paths $zen
+    $null = Invoke-ChromeProbe $Def $Root
+    $repair = Join-Path $Root 'LocalAppData/MiOS/zen-chrome/repair.ps1'
+    if (-not (Test-Path -LiteralPath $repair)) { return $false }
+    foreach ($f in @($p.cfg, $p.stub, $p.policy)) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+    $pwshExe = (Get-Process -Id $PID).Path
+    & $pwshExe -NoProfile -NonInteractive -File $repair *> $null
+    $first = (Test-Path -LiteralPath $p.cfg) -and (Get-Sha $p.cfg) -eq $mirrorSha -and (Test-Path -LiteralPath $p.stub) -and (Get-Sha $p.stub) -eq $stubSha -and (Test-Path -LiteralPath $p.policy)
+    & $pwshExe -NoProfile -NonInteractive -File $repair *> $null
+    $first -and (Get-Sha $p.cfg) -eq $mirrorSha -and -not (Test-Path -LiteralPath $p.backup)
+}
+function Test-MachineTask([string]$Def, [string]$Root) {
+    $null = New-ZenDir (Join-Path $Root 'ProgramFiles/Zen Twilight')
+    $r = Invoke-ChromeProbe $Def $Root
+    $t = $r.tasks['MiOS Zen chrome repair']
+    $stash = Join-Path $Root 'ProgramFiles/MiOS/zen-chrome'
+    ($null -ne $t) -and $t.Principal.UserId -eq 'SYSTEM' -and $t.Principal.RunLevel -eq 'Highest' -and
+        (Test-Path -LiteralPath (Join-Path $stash 'repair.ps1')) -and -not (Test-Path -LiteralPath (Join-Path $Root 'LocalAppData/MiOS/zen-chrome'))
+}
+
 function Test-Idempotent([string]$Def, [string]$Root) {
     $zen = New-ZenDir (Join-Path $Root 'LocalAppData/Programs/Zen Twilight'); $p = Get-Paths $zen
     $null = Invoke-ChromeProbe $Def $Root
@@ -278,6 +309,37 @@ try {
     $null = Invoke-ChromeProbe $definition $root
     Assert-Condition 'winget portable package folder found by the bounded search' (Test-Path -LiteralPath (Get-Paths $port).cfg)
 
+    Write-Host "`n[9] repair task: puts the chrome back after a Zen update" -ForegroundColor Yellow
+    $root = Join-Path $scratch 'repair-user'
+    $zen = New-ZenDir (Join-Path $root 'LocalAppData/Programs/Zen Twilight'); $p = Get-Paths $zen
+    $r = Invoke-ChromeProbe $definition $root
+    $t = $r.tasks['MiOS Zen chrome repair']
+    $stash = Join-Path $root 'LocalAppData/MiOS/zen-chrome'
+    Assert-Condition 'per-user Zen: repair task registered' ($null -eq $r.error -and $null -ne $t) $r.error
+    Assert-Condition 'per-user Zen: task runs as the user, not elevated' ($t -and $t.Principal.UserId -ne 'SYSTEM' -and $t.Principal.RunLevel -eq 'Limited')
+    Assert-Condition 'triggers: startup, logon and a 15 min repeat' ($t -and (($t.Triggers.Kind | Sort-Object) -join ',') -eq 'logon,repeat,startup' -and ($t.Triggers | Where-Object Kind -eq 'repeat').Every.TotalMinutes -eq 15)
+    Assert-Condition 'per-user stash under LOCALAPPDATA holds the cfg (== mirror) and repair.ps1' ((Get-Sha (Join-Path $stash 'mios-zen-autoconfig.cfg')) -eq $mirrorSha -and (Test-Path -LiteralPath (Join-Path $stash 'repair.ps1')))
+    Assert-Condition 'task action runs the stashed repair.ps1' ($t -and $t.Action.Argument.Contains((Join-Path $stash 'repair.ps1')))
+    $okRepair = Test-RepairRestores $definition (Join-Path $scratch 'repair-run')
+    Assert-Condition 'repair.ps1 restores cfg, autoconfig.js and policies.json after an update wipes them' $okRepair
+    $root = Join-Path $scratch 'repair-machine'
+    $zen = New-ZenDir (Join-Path $root 'ProgramFiles/Zen Twilight')
+    $r = Invoke-ChromeProbe $definition $root
+    Assert-Condition 'machine Zen: SYSTEM task with the stash under ProgramFiles\MiOS' (Test-MachineTask $definition (Join-Path $scratch 'repair-machine2'))
+    $root = Join-Path $scratch 'repair-off'
+    $zen = New-ZenDir (Join-Path $root 'LocalAppData/Programs/Zen Twilight')
+    $null = Invoke-ChromeProbe $definition $root
+    $r = Invoke-ChromeProbe $definition $root @{ 'browser_ai|mios_chrome' = 'false' } -Tasks $r.tasks
+    Assert-Condition 'chrome off: task removed and stash deleted' ($r.tasks.Count -eq 0 -and -not (Test-Path -LiteralPath (Join-Path $root 'LocalAppData/MiOS/zen-chrome')))
+    $root = Join-Path $scratch 'repair-disabled'
+    $zen = New-ZenDir (Join-Path $root 'LocalAppData/Programs/Zen Twilight')
+    $r = Invoke-ChromeProbe $definition $root @{ 'browser_ai|repair_task' = 'false' }
+    Assert-Condition 'repair_task = false: no task' ($null -eq $r.error -and $r.tasks.Count -eq 0)
+    $root = Join-Path $scratch 'repair-denied'
+    $zen = New-ZenDir (Join-Path $root 'LocalAppData/Programs/Zen Twilight')
+    $r = Invoke-ChromeProbe $definition $root -TaskDenied
+    Assert-Condition 'task registration denied: reported as deferred, run carries on' ($null -eq $r.error -and $r.warn -match 'repair task deferred' -and $r.ok -match 'MiOS Portal chrome installed') $r.error
+
     Write-Host "`n[8] negative side: production mutants must be caught" -ForegroundColor Yellow
     $mutants = @(
         @{ name = 'no idempotency check'; find = '[Convert]::ToBase64String($have) -cne [Convert]::ToBase64String($want)'; repl = '$true'; test = 'Test-Idempotent' },
@@ -285,7 +347,10 @@ try {
         @{ name = 'ownership-blind off-switch'; find = 'if (& $isOurStub $stubPath) {'; repl = 'if (Test-Path -LiteralPath $stubPath) {'; test = 'Test-OffForeignOnly' },
         @{ name = 'ownership-blind cfg off-switch'; find = 'if (& $isOurCfg $cfgPath) {'; repl = 'if (Test-Path -LiteralPath $cfgPath) {'; test = 'Test-OffForeignCfgKept' },
         @{ name = 'no source render check'; find = '-not $utf8.GetString($want).Contains($marker)'; repl = '$false'; test = 'Test-RefusesForeignSource' },
-        @{ name = 'no Twilight preference'; find = '$twilight = $Package -match ''Twilight'''; repl = '$twilight = $false'; test = 'Test-TwilightPreferred' }
+        @{ name = 'no Twilight preference'; find = '$twilight = $Package -match ''Twilight'''; repl = '$twilight = $false'; test = 'Test-TwilightPreferred' },
+        @{ name = 'repair skips the chrome'; find = '(''Install-MiosZenChrome -InstallDir $dir'; repl = '(''# Install-MiosZenChrome -InstallDir $dir'; test = 'Test-RepairRestores' },
+        @{ name = 'repair skips policies.json'; find = '''    Copy-Item -LiteralPath $sp -Destination $dp;'; repl = '''    $null = $sp;'; test = 'Test-RepairRestores' },
+        @{ name = 'machine task not SYSTEM'; find = "New-ScheduledTaskPrincipal -UserId 'SYSTEM'"; repl = "New-ScheduledTaskPrincipal -UserId 'fixture\\user'"; test = 'Test-MachineTask' }
     )
     $i = 0
     foreach ($m in $mutants) {

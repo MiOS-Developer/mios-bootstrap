@@ -262,7 +262,7 @@ function Invoke-MiosBrowserPolicyProbe {
     param(
         [string]$Definition,
         [string]$ScratchDirectory,
-        [ValidateSet('Writable', 'DirectoryDenied', 'PolicyDenied', 'ProfileDenied', 'OtherIO')]
+        [ValidateSet('Writable', 'DirectoryDenied', 'PolicyDenied', 'ProfileDenied', 'OtherIO', 'PortRef', 'PortRefMissing')]
         [string]$Mode = 'Writable'
     )
     $ErrorActionPreference = 'Stop'
@@ -309,7 +309,12 @@ function Invoke-MiosBrowserPolicyProbe {
                 'browser_ai|enable' { return 'true' }
                 'browser_ai|mios_chrome' { return 'false' }
                 'browser_ai|package' { return 'Fixture.Browser' }
-                'browser_ai|provider_url' { return 'http://fixture.invalid/v1' }
+                'browser_ai|provider_url' {
+                    if ($Mode -eq 'PortRef') { return 'http://localhost:${MIOS_PORTS_OPEN_WEBUI}/v1' }
+                    if ($Mode -eq 'PortRefMissing') { return 'http://localhost:${MIOS_PORTS_NO_SUCH_PORT}' }
+                    return 'http://fixture.invalid/v1'
+                }
+                'ports|open_webui' { if ($Mode -like 'PortRef*') { return 8211 } return $Default }
                 'browser_ai|prefs' { return @('browser.ml.chat.enabled|bool|true', 'fixture.count|int|3', 'fixture.label|string|source') }
                 default { return $Default }
             }
@@ -506,7 +511,7 @@ try {
     # Configure-MiosBrowserAI plus the Zen install-folder/chrome helpers it calls
     # (their own cases: tests/test_install_zen_chrome.ps1). The chrome is off in this
     # probe so these policy cases see only the policy path.
-    $helperNames = @('Get-MiosZenRegistryInstallDirs', 'Find-MiosZenInstallDir', 'Resolve-MiosZenChromeSource', 'Install-MiosZenChrome')
+    $helperNames = @('Expand-MiosPortRefs', 'Get-MiosZenRegistryInstallDirs', 'Find-MiosZenInstallDir', 'Resolve-MiosZenChromeSource', 'Install-MiosZenChrome')
     $helpers = @($tree.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $helperNames -contains $node.Name }, $true))
     Assert-Condition 'browser helpers present in production' ($helpers.Count -eq $helperNames.Count) ("found $($helpers.Count)")
     $definition = (@($browser) + $helpers | ForEach-Object { $_.Extent.Text }) -join "`n`n"
@@ -526,6 +531,11 @@ try {
     Assert-Condition 'primary profile access denial still terminates' ($null -ne $profileDenied.error -and $null -eq $profileDenied.policy)
     $otherIO = Invoke-MiosBrowserPolicyProbe $definition (Join-Path $scratch 'browser-other-io') 'OtherIO'
     Assert-Condition 'unrelated policy I/O failure still terminates' ($otherIO.error -match 'fixture unexpected I/O')
+    $portRef = Invoke-MiosBrowserPolicyProbe $definition (Join-Path $scratch 'browser-portref') 'PortRef'
+    Assert-Condition 'provider_url ${MIOS_PORTS_*} placeholder expands from [ports]' ($null -eq $portRef.error -and $portRef.user_js -match [regex]::Escape('user_pref("browser.ml.chat.provider", "http://localhost:8211/v1");')) $portRef.error
+    Assert-Condition 'no literal placeholder reaches user.js' ($portRef.user_js -notmatch '\$\{MIOS_')
+    $portMissing = Invoke-MiosBrowserPolicyProbe $definition (Join-Path $scratch 'browser-portref-missing') 'PortRefMissing'
+    Assert-Condition 'unresolved placeholder falls back to the open_webui port and warns' ($portMissing.user_js -match [regex]::Escape('user_pref("browser.ml.chat.provider", "http://localhost:8211");') -and ($portMissing.warnings -join "`n") -match 'unresolved placeholder') $portMissing.error
     $permissionCatch = 'catch [System.UnauthorizedAccessException]'
     Assert-Condition 'production has a narrow permission catch' ($definition.Contains($permissionCatch))
     if ($definition.Contains($permissionCatch)) {

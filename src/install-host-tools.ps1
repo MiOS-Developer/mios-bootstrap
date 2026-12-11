@@ -610,6 +610,23 @@ bind-key -n M-BTab send-keys Escape "[Z"
     Configure-MiosBrowserAI
 }
 
+function Expand-MiosPortRefs {
+    # The MiOS layer of mios.toml writes ports as ${MIOS_PORTS_<KEY>} (the image's renderer expands
+    # them); a Windows host reads that layer raw, so expand them here from [ports] in the same layers.
+    # ${MIOS_PORTS_<KEY>:-<fallback>} uses <fallback> when [ports] has no such key. Anything else is
+    # left as is, and the caller decides what an unresolved value means.
+    param([AllowEmptyString()][string]$Text)
+    if (-not $Text) { return $Text }
+    return [regex]::Replace($Text, '\$\{MIOS_PORTS_([A-Z0-9_]+)(?::-([^}]*))?\}', {
+        param($m)
+        $key = $m.Groups[1].Value.ToLowerInvariant()
+        $val = Get-MiosTomlValue -Section 'ports' -Key $key -Default ''
+        if ("$val" -ne '') { return "$val" }
+        if ($m.Groups[2].Success) { return $m.Groups[2].Value }
+        return $m.Value
+    })
+}
+
 function Configure-MiosBrowserAI {
     # Install Zen Browser (Twilight, Firefox-based) and wire its built-in AI
     # chatbot SIDEBAR to the local OWUI / MiOS-Agent pipeline -- MiOS AI, natively
@@ -628,7 +645,11 @@ function Configure-MiosBrowserAI {
     }
     $pkg         = "$(Get-MiosTomlValue -Section 'browser_ai' -Key 'package' -Default 'Zen-Team.Zen-Browser.Twilight')"
     $owuiPort    = [int](Get-MiosTomlValue -Section 'ports' -Key 'open_webui' -Default 8033)
-    $providerUrl = "$(Get-MiosTomlValue -Section 'browser_ai' -Key 'provider_url' -Default "http://localhost:$owuiPort")"
+    $providerUrl = Expand-MiosPortRefs "$(Get-MiosTomlValue -Section 'browser_ai' -Key 'provider_url' -Default "http://localhost:$owuiPort")"
+    if ($providerUrl -match '\$\{') {
+        Log-Warn ("browser_ai: provider_url keeps an unresolved placeholder ({0}); using http://localhost:{1}" -f $providerUrl, $owuiPort)
+        $providerUrl = "http://localhost:$owuiPort"
+    }
     $prefStrings = @(Get-MiosTomlValue -Section 'browser_ai' -Key 'prefs' -Default @(
         'browser.ml.chat.enabled|bool|true',
         'browser.ml.chat.hideLocalhost|bool|false',

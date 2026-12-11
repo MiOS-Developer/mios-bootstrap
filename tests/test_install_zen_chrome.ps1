@@ -41,7 +41,7 @@ function Get-Sha([string]$Path) { (Get-FileHash -Algorithm SHA256 -LiteralPath $
 
 $tokens = $null; $parseErrors = $null
 $tree = [Management.Automation.Language.Parser]::ParseFile($target, [ref]$tokens, [ref]$parseErrors)
-$names = @('Configure-MiosBrowserAI', 'Get-MiosZenRegistryInstallDirs', 'Find-MiosZenInstallDir', 'Resolve-MiosZenChromeSource', 'Install-MiosZenChrome')
+$names = @('Configure-MiosBrowserAI', 'Expand-MiosPortRefs', 'Get-MiosZenRegistryInstallDirs', 'Find-MiosZenInstallDir', 'Resolve-MiosZenChromeSource', 'Install-MiosZenChrome')
 $fns = @($tree.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $n.Name }, $true))
 if ($parseErrors.Count -or $fns.Count -ne $names.Count) { Write-Error "production functions missing or unparsable ($($fns.Count)/$($names.Count))"; exit 1 }
 $definition = ($fns | ForEach-Object { $_.Extent.Text }) -join "`n`n"

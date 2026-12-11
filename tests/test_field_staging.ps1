@@ -20,12 +20,13 @@ Import-Module (Resolve-Path $libPath) -Force
 
 function New-TestOCIArchive {
     param([string]$ArchivePath)
+    $tar = if (Get-Command tar.exe -ErrorAction SilentlyContinue) { 'tar.exe' } else { 'tar' }
     $root = Join-Path ([System.IO.Path]::GetTempPath()) ('mios-oci-fixture-' + [guid]::NewGuid().ToString('N'))
     $blobDir = Join-Path $root 'blobs/sha256'
     $null = New-Item -ItemType Directory -Path $blobDir -Force
     $payload = Join-Path $root 'payload.txt'
     [IO.File]::WriteAllText($payload, 'MiOS test filesystem layer', [Text.UTF8Encoding]::new($false))
-    & tar.exe -cf (Join-Path $root 'layer.tar') -C $root payload.txt
+    & $tar -cf (Join-Path $root 'layer.tar') -C $root payload.txt
     $layer = Join-Path $root 'layer.tar'
     $layerHash = (Get-FileHash -LiteralPath $layer -Algorithm SHA256).Hash.ToLower()
     Move-Item -LiteralPath $layer -Destination (Join-Path $blobDir $layerHash)
@@ -40,7 +41,7 @@ function New-TestOCIArchive {
     [IO.File]::WriteAllText((Join-Path $root 'oci-layout'), '{"imageLayoutVersion":"1.0.0"}', [Text.UTF8Encoding]::new($false))
     $index = @{ schemaVersion=2; manifests=@(@{ mediaType='application/vnd.oci.image.manifest.v1+json'; digest="sha256:$manifestHash"; size=$manifestBytes.Length }) } | ConvertTo-Json -Depth 5 -Compress
     [IO.File]::WriteAllText((Join-Path $root 'index.json'), $index, [Text.UTF8Encoding]::new($false))
-    & tar.exe -cf $ArchivePath -C $root oci-layout index.json blobs
+    & $tar -cf $ArchivePath -C $root oci-layout index.json blobs
     Remove-Item -LiteralPath $root -Recurse -Force
 }
 
@@ -52,6 +53,38 @@ function Initialize-TestRepoDirs {
 
 $fixtureArchive = Join-Path ([System.IO.Path]::GetTempPath()) ('mios-oci-fixture-' + [guid]::NewGuid().ToString('N') + '.tar')
 New-TestOCIArchive -ArchivePath $fixtureArchive
+
+# A MiOS overlay fixture the stager copies from (-SourceRoot / --source-root): weights at the
+# wave 8 path var/lib/mios/vllm/model, a stale pre-wave-8 copy at usr/share/mios/vllm/model,
+# the configurator and the Portal assets at their [paths] defaults.
+function New-TestSourceRoot {
+    param([string]$Root)
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    $varModel = Join-Path $Root 'var/lib/mios/vllm/model'
+    $usrModel = Join-Path $Root 'usr/share/mios/vllm/model'
+    foreach ($d in @($varModel, $usrModel, (Join-Path $Root 'usr/share/mios/configurator'), (Join-Path $Root 'usr/share/mios/portal'))) {
+        $null = New-Item -ItemType Directory -Force -Path $d
+    }
+    [IO.File]::WriteAllText((Join-Path $varModel 'config.json'), '{"source":"var-lib"}', $utf8)
+    [IO.File]::WriteAllText((Join-Path $varModel 'model.safetensors'), 'var-lib-weights', $utf8)
+    [IO.File]::WriteAllText((Join-Path $usrModel 'config.json'), '{"source":"usr-share-stale"}', $utf8)
+    [IO.File]::WriteAllText((Join-Path $usrModel 'stale-only.safetensors'), 'usr-share-weights', $utf8)
+    [IO.File]::WriteAllText((Join-Path $Root 'usr/share/mios/configurator/mios.html'), '<!doctype html><title>fixture configurator</title>', $utf8)
+    [IO.File]::WriteAllText((Join-Path $Root 'usr/share/mios/portal/home.js'), '// fixture portal', $utf8)
+}
+function Test-RepoPartitionCopies {
+    param([string]$RepoDir, [string]$SourceRoot, [string]$Launcher)
+    $html = Join-Path $RepoDir 'mios.html'
+    $portal = Join-Path $RepoDir 'portal/home.js'
+    return [ordered]@{
+        'mios.toml' = (Test-Path -LiteralPath (Join-Path $RepoDir 'mios.toml') -PathType Leaf)
+        'mios.html' = ((Test-Path -LiteralPath $html -PathType Leaf) -and (Get-FileHash -LiteralPath $html).Hash -eq (Get-FileHash -LiteralPath (Join-Path $SourceRoot 'usr/share/mios/configurator/mios.html')).Hash)
+        'portal' = ((Test-Path -LiteralPath $portal -PathType Leaf) -and (Get-FileHash -LiteralPath $portal).Hash -eq (Get-FileHash -LiteralPath (Join-Path $SourceRoot 'usr/share/mios/portal/home.js')).Hash)
+        'launcher' = (Test-Path -LiteralPath (Join-Path $RepoDir "field/$Launcher") -PathType Leaf)
+    }
+}
+$fixtureSourceRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('mios-source-fixture-' + [guid]::NewGuid().ToString('N'))
+New-TestSourceRoot -Root $fixtureSourceRoot
 
 $passedCount = 0
 $failedCount = 0
@@ -87,7 +120,7 @@ $null = New-Item -ItemType Directory -Force -Path $tempDrive1
 Initialize-TestRepoDirs -Root $tempDrive1
 
 try {
-    $res1 = Invoke-MiOSFieldStage -DriveLetter $tempDrive1 -SimulatedDiskSizeGB 512 -SimulatedFreeSpaceGB 100 -ArchivePath $fixtureArchive -Extract
+    $res1 = Invoke-MiOSFieldStage -DriveLetter $tempDrive1 -SimulatedDiskSizeGB 512 -SimulatedFreeSpaceGB 100 -ArchivePath $fixtureArchive -Extract -SourceRoot $fixtureSourceRoot
     Assert-Condition "Stage returns success ($res1)" ($res1 -eq $true)
     Assert-Condition "Global LASTEXITCODE is 0" ($global:LASTEXITCODE -eq 0)
 
@@ -117,6 +150,17 @@ try {
     Assert-Condition "Extracted index.json exists" (Test-Path -LiteralPath (Join-Path $extractDir "index.json"))
     Assert-Condition "Extracted blobs directory exists" (Test-Path -LiteralPath (Join-Path $extractDir "blobs"))
 
+    # Models come from var/lib/mios/vllm/model; the stale usr/share copy is not staged.
+    # The .ps1 stager validates the archive with tar.exe, so this only runs where it exists.
+    if (Get-Command tar.exe -ErrorAction SilentlyContinue) {
+        $stagedCfg = Join-Path $modelsDir 'config.json'
+        Assert-Condition "ps1 stage takes config.json from var/lib/mios/vllm/model" ((Test-Path -LiteralPath $stagedCfg) -and (Get-Content -LiteralPath $stagedCfg -Raw) -match 'var-lib')
+        Assert-Condition "ps1 stage takes model.safetensors from var/lib/mios/vllm/model" (Test-Path -LiteralPath (Join-Path $modelsDir 'model.safetensors'))
+        Assert-Condition "ps1 stage skips the usr/share fallback when var/lib exists" (-not (Test-Path -LiteralPath (Join-Path $modelsDir 'stale-only.safetensors')))
+    } else {
+        Write-Host "  [-] UNRUN: ps1 model-source checks need tar.exe (the .ps1 archive validator)" -ForegroundColor DarkYellow
+    }
+
     # Verify manifest.json
     Assert-Condition "MiOS-Data/manifest.json exists" (Test-Path -LiteralPath $manifestPath)
     if (Test-Path -LiteralPath $manifestPath) {
@@ -145,7 +189,7 @@ $null = New-Item -ItemType Directory -Force -Path $tempDrive2
 Initialize-TestRepoDirs -Root $tempDrive2
 
 try {
-    $res2 = Invoke-MiOSFieldStage -DriveLetter $tempDrive2 -SimulatedDiskSizeGB 64 -SimulatedFreeSpaceGB 30
+    $res2 = Invoke-MiOSFieldStage -DriveLetter $tempDrive2 -SimulatedDiskSizeGB 64 -SimulatedFreeSpaceGB 30 -SourceRoot $fixtureSourceRoot
     Assert-Condition "Stage returns success on small disk ($res2)" ($res2 -eq $true)
     Assert-Condition "Global LASTEXITCODE is 0" ($global:LASTEXITCODE -eq 0)
 
@@ -153,6 +197,9 @@ try {
     $repoDir2 = Join-Path $tempDrive2 "MiOS-Repo"
     Assert-Condition "MiOS-Repo directory exists on small stick" (Test-Path -LiteralPath $repoDir2)
     Assert-Condition "MiOS-Repo/mios.toml exists on small stick" (Test-Path -LiteralPath (Join-Path $repoDir2 "mios.toml"))
+    # ADR-0008 D4: the config brain also carries the configurator, the Portal and the launcher.
+    $copies2 = Test-RepoPartitionCopies -RepoDir $repoDir2 -SourceRoot $fixtureSourceRoot -Launcher 'MiOS-Field.ps1'
+    foreach ($k in $copies2.Keys) { Assert-Condition "ps1 stage: MiOS-Repo carries $k" $copies2[$k] }
 
     # task_239 Core Invariant: MiOS-Data MUST be skipped on small disks
     $dataDir2 = Join-Path $tempDrive2 "MiOS-Data"
@@ -383,10 +430,61 @@ try {
     if (Test-Path -LiteralPath $suite8) { Remove-Item -LiteralPath $suite8 -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
+# -------------------------------------------------------------------------
+# Test Suite 9: mios-common.sh stage sources (field-gap rows 7, 9) + MiOS-Field.bat helper path
+# -------------------------------------------------------------------------
+Write-Host "`n[Suite 9] mios-common.sh stages models from var/lib/mios/vllm/model and fills MiOS-Repo; .bat helper path is tracked" -ForegroundColor Yellow
+$suite9 = Join-Path ([System.IO.Path]::GetTempPath()) ("mios_test_shstage_" + [System.Guid]::NewGuid().ToString("N"))
+try {
+    if (-not (Get-Command bash -ErrorAction SilentlyContinue)) {
+        Assert-Condition "bash available for mios-common.sh stage checks" $false "bash not on PATH"
+    } else {
+        $commonSh = (Resolve-Path (Join-Path $PSScriptRoot '..\installation\mios-common.sh')).Path
+        $drive9 = Join-Path $suite9 'drive'
+        $null = New-Item -ItemType Directory -Force -Path $drive9
+        Initialize-TestRepoDirs -Root $drive9
+        $stageOut = & bash -c 'source "$1" && invoke_mios_stage "$2" --simulated-disk-gb 512 --simulated-free-gb 100 --archive "$3" --source-root "$4"' _ $commonSh $drive9 $fixtureArchive $fixtureSourceRoot 2>&1 | Out-String
+        $stageRc = $LASTEXITCODE
+        Assert-Condition "mios-common.sh invoke_mios_stage exits 0 ($stageRc)" ($stageRc -eq 0) $stageOut
+        $models9 = Join-Path $drive9 'MiOS-Data/models'
+        $cfg9 = Join-Path $models9 'config.json'
+        Assert-Condition "sh stage takes config.json from var/lib/mios/vllm/model, not the stale usr/share copy" ((Test-Path -LiteralPath $cfg9) -and (Get-FileHash -LiteralPath $cfg9).Hash -eq (Get-FileHash -LiteralPath (Join-Path $fixtureSourceRoot 'var/lib/mios/vllm/model/config.json')).Hash)
+        Assert-Condition "sh stage takes model.safetensors from var/lib/mios/vllm/model" (Test-Path -LiteralPath (Join-Path $models9 'model.safetensors'))
+        Assert-Condition "sh stage skips the usr/share fallback when var/lib exists" (-not (Test-Path -LiteralPath (Join-Path $models9 'stale-only.safetensors')))
+        $inv9 = if (Test-Path -LiteralPath (Join-Path $models9 'models.json')) { Get-Content -LiteralPath (Join-Path $models9 'models.json') -Raw | ConvertFrom-Json } else { $null }
+        Assert-Condition "sh stage models.json lists exactly the var/lib weights" ($inv9 -and (@($inv9.catalog.name) -join ',') -ceq 'config.json,model.safetensors')
+        $copies9 = Test-RepoPartitionCopies -RepoDir (Join-Path $drive9 'MiOS-Repo') -SourceRoot $fixtureSourceRoot -Launcher 'MiOS-Field.sh'
+        foreach ($k in $copies9.Keys) { Assert-Condition "sh stage: MiOS-Repo carries $k" $copies9[$k] }
+
+        # An old host (no var/lib model yet) still stages from usr/share/mios/vllm/model.
+        $oldRoot = Join-Path $suite9 'old-host'
+        New-TestSourceRoot -Root $oldRoot
+        Remove-Item -LiteralPath (Join-Path $oldRoot 'var') -Recurse -Force
+        $driveOld = Join-Path $suite9 'drive-old'
+        $null = New-Item -ItemType Directory -Force -Path $driveOld
+        Initialize-TestRepoDirs -Root $driveOld
+        & bash -c 'source "$1" && invoke_mios_stage "$2" --simulated-disk-gb 512 --simulated-free-gb 100 --archive "$3" --source-root "$4"' _ $commonSh $driveOld $fixtureArchive $oldRoot *>$null
+        $oldRc = $LASTEXITCODE
+        Assert-Condition "sh stage on an old host falls back to usr/share/mios/vllm/model ($oldRc)" ($oldRc -eq 0 -and (Test-Path -LiteralPath (Join-Path $driveOld 'MiOS-Data/models/stale-only.safetensors')))
+    }
+
+    # installation/MiOS-Field.bat runs the SystemRescue version probe from a tracked file.
+    $batPath = Join-Path $PSScriptRoot '..\installation\MiOS-Field.bat'
+    $probeLine = Get-Content -LiteralPath $batPath | Where-Object { $_ -match 'get_sysrescue_ver\.ps1' } | Select-Object -First 1
+    $probeRel = if ($probeLine -match '"%~dp0([^"]*get_sysrescue_ver\.ps1)"') { $Matches[1] } else { '' }
+    $repoTop = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+    $probeAbs = if ($probeRel) { [IO.Path]::GetFullPath((Join-Path (Join-Path $repoTop 'installation') ($probeRel -replace '\\', '/'))) } else { '' }
+    $tracked = @(& git -C $repoTop ls-files) | ForEach-Object { [IO.Path]::GetFullPath((Join-Path $repoTop $_)) }
+    Assert-Condition "MiOS-Field.bat get_sysrescue_ver.ps1 path resolves to a tracked file ('$probeRel')" ($probeAbs -and ($tracked -contains $probeAbs))
+} finally {
+    if (Test-Path -LiteralPath $suite9) { Remove-Item -LiteralPath $suite9 -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 Write-Host "`n==========================================================" -ForegroundColor Cyan
 Write-Host "  Test Summary: Passed = $passedCount, Failed = $failedCount" -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 if (Test-Path -LiteralPath $fixtureArchive) { Remove-Item -LiteralPath $fixtureArchive -Force }
+if (Test-Path -LiteralPath $fixtureSourceRoot) { Remove-Item -LiteralPath $fixtureSourceRoot -Recurse -Force }
 
 if ($failedCount -gt 0) {
     exit 1

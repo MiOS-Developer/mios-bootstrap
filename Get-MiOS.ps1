@@ -249,13 +249,11 @@ function Ensure-MiosBootstrapRepo {
         [string]$SentinelFile = 'field\autounattend\Build-MiOSXboxISO.ps1'
     )
     if (Get-Command Get-MiosTomlValue -ErrorAction SilentlyContinue) {
-        # The clone URL lives in [urls].bootstrap_repo -- NOT [bootstrap].mios_repo,
-        # which is the LOCAL MiOS checkout path (C:/MiOS). Reading mios_repo here
-        # would hand a filesystem path to `git clone <url>`.
-        $cfgRepo = Get-MiosTomlValue -Key 'urls.bootstrap_repo' -Default $RepoUrl
-        if ($cfgRepo) { $RepoUrl = $cfgRepo }
-        $cfgDir = Get-MiosTomlValue -Key 'bootstrap.bootstrap_repo' -Default $TargetDir
-        if ($cfgDir) { $TargetDir = $cfgDir }
+        # The clone URL is declared once, as written, in [bootstrap].bootstrap_repo
+        # ([urls].bootstrap_repo only names it with a ${...} reference this lexical
+        # reader does not resolve). It is a URL, never the checkout directory.
+        $cfgRepo = Get-MiosTomlValue -Section 'bootstrap' -Key 'bootstrap_repo' -Default $RepoUrl
+        if ($cfgRepo -and $cfgRepo -notmatch '\$\{') { $RepoUrl = $cfgRepo }
     }
 
     $sentinelPath = Join-Path $TargetDir $SentinelFile
@@ -388,7 +386,7 @@ if ($Action -ne 'Default') {
 
     if ($Action -eq 'Configure') {
         # Same door, straight to the one SSOT editor: mios-install's `configure`
-        # target opens the MiOS Portal / configurator (:8640/configure, else the
+        # target opens the MiOS Portal / configurator (/configure, else the
         # MiOS-DEV launcher, else the offline HTML).
         Write-Host "[*] Action: Configure. Fetching the repo and opening the MiOS configurator (Portal)..." -ForegroundColor Cyan
         $installer = Join-Path (Ensure-MiosBootstrapRepo) "installation\mios-install.ps1"

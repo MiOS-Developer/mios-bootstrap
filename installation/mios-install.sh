@@ -115,17 +115,8 @@ resolve_build_mios_sh() {
     if (( UNATTENDED )); then
         ENV+=("MIOS_PROMPT_TIMEOUT=1")
         [[ "$mode" == "fhs" ]] && ENV+=("MIOS_FHS_TOTAL_ROOT_MERGE=1")
-        if [[ -z "${MIOS_PASSWORD:-}" ]]; then
-            STAGE_NOTES+=("--unattended set but MIOS_PASSWORD is not exported -- the Linux-user password prompt will still block (prompt_password() only auto-fills from \$MIOS_PASSWORD). Export it before invoking for a truly unattended run.")
-        fi
     fi
-    if [[ "$mode" == "bootc" ]] && command -v bootc >/dev/null 2>&1 && bootc status >/dev/null 2>&1; then
-        local img
-        img="$(mios_ssot_value image ref 'ghcr.io/mios-dev/mios:latest')"
-        CMD=(bootc switch "$img")
-    else
-        CMD=(bash "$0" _install_core "$mode")
-    fi
+    CMD=(bash "$0" _install_core "$mode")
 }
 
 resolve_install_core() {
@@ -286,7 +277,7 @@ resolve_seed() {
 
 resolve_config() {
     local port
-    port="$(mios_ssot_value ports agent_pipe 8640)"
+    port="$(mios_ssot_value ports agent_pipe 8700)"
     local url="http://localhost:${port}/configure"
     local html_path="${ROOT}/usr/share/mios/configurator/mios.html"
     log_info "Opening MiOS Configurator at ${url} ..."
@@ -312,12 +303,13 @@ resolve_verify() {
 }
 
 DEFAULT_USER="user"
-DEFAULT_HOST="user"
+DEFAULT_HOST="mios"   # role-apply makes it mios-<tag> on the first boot
+DEFAULT_PASSWORD=""
 DEFAULT_USER_FULLNAME="User"
 DEFAULT_USER_SHELL="/bin/bash"
 DEFAULT_USER_GROUPS="wheel,libvirt,kvm,video,render,input,dialout,docker"
 DEFAULT_SSH_KEY_TYPE="ed25519"
-DEFAULT_IMAGE="ghcr.io/mios-dev/mios:latest"
+DEFAULT_IMAGE="ghcr.io/mios-developer/mios:latest"
 DEFAULT_BRANCH="main"
 # AI model defaults. These are pre-profile-load vendor fallbacks that
 # MATCH the SSOT mios.toml [ai] section (model / embed_model); they are
@@ -331,11 +323,8 @@ DEFAULT_AI_EMBED_MODEL="nomic-embed-text"
 : "${BOOTSTRAP_REPO:=https://github.com/mios-dev/mios-bootstrap.git}"
 PROFILE_DIR="/etc/mios"
 # Canonical user-edit copy lives in mios-bootstrap.git/mios.toml (repo root).
-# /etc/mios/mios.toml is the host-installed copy of that file. Legacy
-# /etc/mios/profile.toml is still recognized by the resolver for
-# pre-unification deployments.
+# /etc/mios/mios.toml holds this host's own values.
 PROFILE_CARD="${PROFILE_DIR}/mios.toml"
-PROFILE_CARD_LEGACY="${PROFILE_DIR}/profile.toml"
 PROFILE_FILE="${PROFILE_DIR}/install.env"
 
 # Pull a value from a TOML file. Args: <file> <section> <key>.
@@ -366,29 +355,17 @@ toml_get_array_csv() {
     ' "$file"
 }
 
-# Profile resolution. Each layer overlays the one above. Returned as a
-# space-separated list of paths (lowest precedence first).
+# Profile resolution, lowest precedence first. Empty strings in higher layers do NOT override
+# non-empty defaults below them.
 #
-#   1. /usr/share/mios/mios.toml           vendor defaults (mios.git)
-#   2. /usr/share/mios/profile.toml        legacy vendor defaults (mios.git)
-#   3. <bootstrap-checkout>/mios.toml      user-edit copy at repo root  <-- canonical
-#   4. <bootstrap-checkout>/etc/mios/profile.toml  legacy user-edit copy
-#   5. /etc/mios/mios.toml                 host-installed user-edit (re-run)
-#   6. /etc/mios/profile.toml              legacy host-installed copy
-#
-# Empty strings in higher layers do NOT override non-empty defaults below
-# them -- that's how this implements "user-set fields supersede defaults"
-# without requiring sparse TOML files.
+#   1. /usr/share/mios/mios.toml   vendor defaults (mios.git), once merged
+#   2. <checkout>/mios.toml        the install defaults of a mios-bootstrap checkout
+#   3. /etc/mios/mios.toml         this host's own values (re-run)
 resolve_profile_layers() {
-    local layers=()
-    [[ -f /usr/share/mios/mios.toml ]]    && layers+=(/usr/share/mios/mios.toml)
-    [[ -f /usr/share/mios/profile.toml ]] && layers+=(/usr/share/mios/profile.toml)
-    local bootstrap_root; bootstrap_root="$(dirname "${BASH_SOURCE[0]}")"
-    [[ -f "${bootstrap_root}/mios.toml" ]]              && layers+=("${bootstrap_root}/mios.toml")
-    [[ -f "${bootstrap_root}/etc/mios/profile.toml" ]]  && layers+=("${bootstrap_root}/etc/mios/profile.toml")
-    [[ -f "$PROFILE_CARD" ]]        && layers+=("$PROFILE_CARD")
-    [[ -f "$PROFILE_CARD_LEGACY" ]] && layers+=("$PROFILE_CARD_LEGACY")
-    printf '%s\n' "${layers[@]}"
+    local card
+    for card in /usr/share/mios/mios.toml "${ROOT}/mios.toml" "$PROFILE_CARD"; do
+        [[ ! -f "$card" ]] || printf '%s\n' "$card"
+    done
 }
 
 # Read a single key, walking layers in order. Higher layers override lower.
@@ -439,6 +416,7 @@ load_profile_defaults() {
     local v
     v="$(toml_get_layered identity username)";        [[ -n "$v" ]] && DEFAULT_USER="$v"
     v="$(toml_get_layered identity hostname)";        [[ -n "$v" ]] && DEFAULT_HOST="$v"
+    v="$(toml_get_layered identity default_password)"; [[ -n "$v" ]] && DEFAULT_PASSWORD="$v"
     v="$(toml_get_layered identity fullname)";        [[ -n "$v" ]] && DEFAULT_USER_FULLNAME="$v"
     v="$(toml_get_layered identity shell)";           [[ -n "$v" ]] && DEFAULT_USER_SHELL="$v"
     v="$(toml_get_layered identity groups array)";    [[ -n "$v" ]] && DEFAULT_USER_GROUPS="$v"
@@ -456,20 +434,7 @@ load_profile_defaults() {
     [[ -n "$_ram_pick" ]] && DEFAULT_AI_MODEL="$_ram_pick"
     v="$(toml_get_layered ai model)";          [[ -n "$v" ]] && DEFAULT_AI_MODEL="$v"
     v="$(toml_get_layered ai embed_model)";    [[ -n "$v" ]] && DEFAULT_AI_EMBED_MODEL="$v"
-
-    # Legacy .env.mios fallback (deprecated; sourced last so explicit TOML wins).
-    local legacy_env; legacy_env="$(dirname "${BASH_SOURCE[0]}")/.env.mios"
-    if [[ -f "$legacy_env" ]]; then
-        log_info "Sourcing legacy ${legacy_env} (deprecated; migrate to profile.toml)"
-        set +u
-        # shellcheck source=/dev/null  # legacy operator file beside the installer, present only on the host
-        source "$legacy_env"
-        set -u
-        [[ -n "${MIOS_IDENTITY_USERNAME:-}" ]] && DEFAULT_USER="${MIOS_IDENTITY_USERNAME}"
-        [[ -n "${MIOS_IDENTITY_HOSTNAME:-}" ]] && DEFAULT_HOST="${MIOS_IDENTITY_HOSTNAME}"
-        [[ -n "${MIOS_IMAGE_NAME:-}" && -n "${MIOS_IMAGE_TAG:-}" ]] && \
-            DEFAULT_IMAGE="${MIOS_IMAGE_NAME}:${MIOS_IMAGE_TAG}"
-    fi
+    return 0
 }
 
 # ============================================================================
@@ -527,19 +492,19 @@ initialize_dynamic_branding() {
     # Output dynamic colored logo banner
     cat <<EOF
 
-\${_ACCENT}       .MMMMMMMMMMMMMMMMMMMMMM.
+${_ACCENT}       .MMMMMMMMMMMMMMMMMMMMMM.
     .MMMMMMMMMMMMMMMMMMMMMMMMMMMM.
   .MMMMMMMM                  MMMMMMMM.
  MMMMMMMM                      MMMMMMMM
-MMMMMMMM   \${_CYAN}__  ___   _   ____  _____   \${_ACCENT}MMMMMMMM
-MMMMMMMM  \${_CYAN}/  |/  /  (_) / __ \/ ___/   \${_ACCENT}MMMMMMMM
-MMMMMMMM \${_CYAN}/ /|_/ /  / / / / / /\\__ \\    \${_ACCENT}MMMMMMMM
-MMMMMMMM\${_CYAN}/ /  / /  / / / /_/ /___/ /    \${_ACCENT}MMMMMMMM
- MMMMMMM\${_CYAN}/_/  /_/  /_/  \\____//____/    \${_ACCENT}MMMMMMM
+MMMMMMMM   ${_CYAN}__  ___   _   ____  _____   ${_ACCENT}MMMMMMMM
+MMMMMMMM  ${_CYAN}/  |/  /  (_) / __ \/ ___/   ${_ACCENT}MMMMMMMM
+MMMMMMMM ${_CYAN}/ /|_/ /  / / / / / /\\__ \\    ${_ACCENT}MMMMMMMM
+MMMMMMMM${_CYAN}/ /  / /  / / / /_/ /___/ /    ${_ACCENT}MMMMMMMM
+ MMMMMMM${_CYAN}/_/  /_/  /_/  \\____//____/    ${_ACCENT}MMMMMMM
   .MMMMMMMM                  MMMMMMMM.
     .MMMMMMMMMMMMMMMMMMMMMMMMMMMM.
        .MMMMMMMMMMMMMMMMMMMMMM.
-\${_RESET}
+${_RESET}
 EOF
 }
 
@@ -618,41 +583,11 @@ mios_os_release_kind() {
     echo "unsupported"
 }
 
-# mios_apply_unit_presets <root> -- apply the MiOS preset roster
-# (usr/lib/systemd/{system,user}-preset/*mios*.preset) to every unit it names
-# that is installed under <root>. The image gets this from 88-finalize's
-# preset-all at bake time; an FHS host has no bake, so without this step every
-# MiOS unit stays disabled. Only roster units are preset: preset-all on a live
-# host would also reset the operator's own units. Units the roster names but
-# the host lacks (Quadlet-generated, substrate- or package-specific) are listed,
-# not preset; a failing preset fails the install.
+# mios_apply_unit_presets <root> -- enable the units of the MiOS preset roster, as an image's
+# preset-all does at build time; an FHS host has no build, so without this step every MiOS unit
+# stays disabled. The units of [security.preset_hold] are left to the owner.
 mios_apply_unit_presets() {
-    local root="${1:-/}" scope unit n=0
-    local -a flag units installed absent
-    local -A known
-    for scope in system user; do
-        flag=()
-        [[ "$scope" == user ]] && flag=(--global)
-        mapfile -t units < <(cat "${root%/}/usr/lib/systemd/${scope}-preset/"*mios*.preset 2>/dev/null \
-            | awk '$1 == "enable" || $1 == "disable" { print $2 }' | sort -u)
-        known=()
-        while read -r unit _; do
-            [[ -n "$unit" ]] && known["$unit"]=1
-        done < <(systemctl --root="$root" "${flag[@]}" list-unit-files --no-legend --no-pager 2>/dev/null)
-        installed=() absent=()
-        for unit in "${units[@]}"; do
-            if [[ -n "${known[$unit]:-}" ]]; then installed+=("$unit"); else absent+=("$unit"); fi
-        done
-        (( ${#absent[@]} )) && log_info "Preset roster units not installed (${scope}): ${absent[*]}"
-        (( ${#installed[@]} )) || continue
-        if ! systemctl --root="$root" "${flag[@]}" preset -- "${installed[@]}"; then
-            log_err "Applying the MiOS ${scope} unit presets failed"
-            return 1
-        fi
-        n=$(( n + ${#installed[@]} ))
-    done
-    (( n )) || { log_err "No MiOS preset roster units are installed under ${root}"; return 1; }
-    log_ok "MiOS unit presets applied to ${n} installed units"
+    /usr/libexec/mios/mios-unit-presets --root "${1:-/}"
 }
 
 check_network() {
@@ -667,7 +602,7 @@ check_network() {
 
 install_prerequisites() {
     local missing=()
-    for cmd in git curl openssl; do
+    for cmd in git curl openssl python3; do
         command -v "$cmd" &>/dev/null || missing+=("$cmd")
     done
     [[ ${#missing[@]} -eq 0 ]] && return 0
@@ -758,7 +693,7 @@ launch_configurator() {
     local choice; choice="$(prompt_default 'Open MiOS configurator (HTML) to edit mios.toml in browser?' 'n')"
     case "${choice,,}" in y|yes|true|1) ;; *) return 0 ;; esac
 
-    local bootstrap_root; bootstrap_root="$(dirname "${BASH_SOURCE[0]}")"
+    local bootstrap_root="$ROOT"
     # Locate the HTML configurator. Three candidate paths covering the
     # bootstrap-side checkout, the system overlay (after install), and
     # the staged mirror under /usr/share/mios/configurator (preferred
@@ -795,12 +730,12 @@ launch_configurator() {
     if [[ -n "$src" ]]; then
         cp -f "$src" "$staging"
     else
-        : > "$staging"   # empty placeholder; operator can click "Defaults" in the UI
+        : > "$staging"   # empty placeholder; the page opens it as a new settings file
     fi
     chmod 0644 "$staging"
 
     # Pass the staging path to the HTML via a query param so the banner
-    # shows the operator exactly where to save (use Pick file -> select
+    # shows the operator exactly where to save (use Open a file -> select
     # this file -> edit -> Save).
     local url
     url="file://${html}?suggested_path=$(printf '%s' "$staging" | sed 's/ /%20/g')"
@@ -808,7 +743,7 @@ launch_configurator() {
     log_info ""
     log_info "Opening configurator: ${url}"
     log_info "  Staging file: ${staging}"
-    log_info "  After editing: click 'Pick file' -> open the staging file -> Save"
+    log_info "  In the page: click 'Open a file' -> the staging file -> change what you want -> Save"
     log_info ""
 
     # Pick a browser opener. xdg-open works on most desktop sessions;
@@ -849,16 +784,26 @@ launch_configurator() {
 }
 
 prompt_password() {
-    local prompt="$1" pw1 pw2
+    # Enter, silence for MIOS_PROMPT_TIMEOUT seconds or a closed input take the default.
+    local prompt="$1" default="${2:-}" pw1 pw2
+    local -a wait=()
+    (( ${MIOS_PROMPT_TIMEOUT:-0} > 0 )) && wait=(-t "$MIOS_PROMPT_TIMEOUT")
     if [[ -n "${MIOS_PASSWORD:-}" ]]; then
         printf '%s\n' "${MIOS_PASSWORD}"
         return 0
     fi
     while :; do
         printf '%s%s%s: ' "${_BOLD}" "${prompt}" "${_RESET}" >&2
-        IFS= read -rs pw1; echo >&2
+        if ! IFS= read -rs "${wait[@]}" pw1 || [[ -z "$pw1" && -n "$default" ]]; then
+            echo >&2
+            [[ -n "$default" ]] || { log_warn "No password was given and [identity].default_password is not set."; return 1; }
+            printf '%s\n' "$default"
+            return 0
+        fi
+        echo >&2
         printf '%sConfirm:%s ' "${_BOLD}" "${_RESET}" >&2
-        IFS= read -rs pw2; echo >&2
+        IFS= read -rs pw2 || { log_warn "The password was not confirmed."; return 1; }
+        echo >&2
         if [[ "$pw1" == "$pw2" ]]; then
             if [[ -z "$pw1" ]]; then
                 log_warn "Empty password not allowed."
@@ -900,11 +845,17 @@ gather_user_choices() {
     echo
 
     LINUX_USER="$(prompt_default 'Linux username' "${DEFAULT_USER}")"
+    if [[ "$LINUX_USER" == mios ]]; then
+        log_err "mios is the system account of every MiOS machine: choose another login name"
+        exit 1
+    fi
     HOSTNAME_VAL="$(prompt_default 'Hostname' "${DEFAULT_HOST}")"
     USER_FULLNAME="$(prompt_default 'Full name (GECOS)' "${DEFAULT_USER_FULLNAME}")"
 
     log_info "Setting password for '${LINUX_USER}' (will be a sudoer):"
-    USER_PASSWORD="$(prompt_password 'Password')"
+    local password_label="Password"
+    [[ -z "$DEFAULT_PASSWORD" ]] || password_label="Password [Enter = [identity].default_password]"
+    USER_PASSWORD="$(prompt_password "$password_label" "$DEFAULT_PASSWORD")" || exit 1
 
     SSH_CHOICE="$(prompt_default 'SSH key: (g)enerate ed25519 / (e)xisting path / (s)kip' 'g')"
     case "${SSH_CHOICE,,}" in
@@ -918,6 +869,12 @@ gather_user_choices() {
         read -rs GH_TOKEN; echo
     else
         GH_TOKEN=""
+    fi
+
+    TAILSCALE_KEY="${MIOS_TAILSCALE_AUTHKEY:-${TS_AUTHKEY:-}}"
+    if [[ -z "$TAILSCALE_KEY" ]] && prompt_yesno 'Enter a Tailscale auth key, so that the machine joins the tailnet by itself?' n; then
+        printf '%sTailscale auth key (input hidden):%s ' "${_BOLD}" "${_RESET}"
+        read -rs TAILSCALE_KEY; echo
     fi
 
     # mios-forge admin (Forgejo): no prompt. forge-firstboot.sh (mios.git) creates
@@ -1253,6 +1210,25 @@ OPERATOR_CREDENTIAL_PY
     log_ok "Operator credential recorded: ${home}/.config/mios/mios.toml ([identity].default_password, 0600)"
 }
 
+# The machine's uid-1000 login takes the chosen name; home, password and files stay.
+claim_login() {
+    python3 "${ROOT}/usr/libexec/mios/user/uid_enforce.py" "${LINUX_USER}" && return 0
+    log_err "The uid-1000 login could not be named ${LINUX_USER}"
+    return 1
+}
+
+# mios-tailscale-sync enrolls the node with this key on the next boot.
+write_tailscale_key() {
+    if [[ -z "${TAILSCALE_KEY:-}" ]]; then
+        log_info "To join the tailnet after the reboot, run 'sudo tailscale up' once"
+        return 0
+    fi
+    (umask 077; printf '%s\n' "$TAILSCALE_KEY" > "${PROFILE_DIR}/tailscale-auth-key")
+    printf '%s\n' "# Written by mios-install.sh." "[tailscale]" \
+        "auth_key_file = \"${PROFILE_DIR}/tailscale-auth-key\"" > "${PROFILE_DIR}/mios.d/11-tailscale-key.toml"
+    log_ok "The machine joins the tailnet on its next boot"
+}
+
 apply_user_profile() {
     if [[ -z "${USER_PASSWORD:-}" || "${USER_PASSWORD}" =~ [[:cntrl:]] ]]; then
         log_err "Refusing an empty or control-character password before changing the Linux account or profile"
@@ -1265,17 +1241,24 @@ apply_user_profile() {
     log_info "Setting hostname -> ${HOSTNAME_VAL}"
     hostnamectl set-hostname "${HOSTNAME_VAL}"
 
+    claim_login || return 1
+    # A bootc host gets the groups it lacks from the new image at the next boot.
+    local group groups=""
+    for group in ${DEFAULT_USER_GROUPS//,/ }; do
+        if getent group "$group" >/dev/null; then groups+="${groups:+,}${group}"; fi
+    done
     if id -u "${LINUX_USER}" >/dev/null 2>&1; then
         log_info "User '${LINUX_USER}' exists; updating groups + password"
-        usermod -aG "${DEFAULT_USER_GROUPS}" "${LINUX_USER}"
+        usermod -aG "$groups" "${LINUX_USER}"
         usermod -c "${USER_FULLNAME}" "${LINUX_USER}"
     else
-        log_info "Creating '${LINUX_USER}' (groups: ${DEFAULT_USER_GROUPS})"
-        useradd -m -G "${DEFAULT_USER_GROUPS}" -s "${DEFAULT_USER_SHELL}" -c "${USER_FULLNAME}" "${LINUX_USER}"
+        log_info "Creating '${LINUX_USER}' (groups: ${groups})"
+        useradd -u 1000 -m -G "$groups" -s "${DEFAULT_USER_SHELL}" -c "${USER_FULLNAME}" "${LINUX_USER}"
     fi
     echo "${LINUX_USER}:${USER_PASSWORD}" | chpasswd
     log_ok "User '${LINUX_USER}' configured"
     write_host_identity "${LINUX_USER}"
+    write_tailscale_key
 
     local home; home="$(getent passwd "${LINUX_USER}" | cut -d: -f6)"
     if [[ "$SSH_KEY_PATH" == "generate" ]]; then
@@ -1335,29 +1318,12 @@ EOF
     chmod 0640 "${PROFILE_FILE}"
     log_ok "Profile env written: ${PROFILE_FILE}"
 
-    # Persist the user-editable profile card alongside install.env so future
-    # bootstrap re-runs (or `mios edit-env`) can amend defaults in TOML.
-    # The canonical user-edit copy lives at mios-bootstrap.git/mios.toml
-    # (repo root); we stage it to /etc/mios/mios.toml. The legacy
-    # etc/mios/profile.toml is still picked up if present.
-    if [[ ! -f "${PROFILE_CARD}" ]]; then
-        local bootstrap_root; bootstrap_root="$(dirname "${BASH_SOURCE[0]}")"
-        local src=""
-        if   [[ -f "${bootstrap_root}/mios.toml" ]];               then src="${bootstrap_root}/mios.toml"
-        elif [[ -f "${bootstrap_root}/etc/mios/profile.toml" ]];   then src="${bootstrap_root}/etc/mios/profile.toml"
-        fi
-        if [[ -n "$src" ]]; then
-            install -m 0644 "$src" "${PROFILE_CARD}"
-            log_ok "Profile card seeded from $(basename "$src"): ${PROFILE_CARD}"
-        fi
-    fi
-
     # Disable bare-metal/cluster services for FHS overlay installs (folded from the
     # former C:\MiOS build-mios.sh, where it was dead behind the task_1139 redirect).
     if [[ -f "${PROFILE_CARD}" && "${INSTALL_MODE}" == "fhs" ]]; then
         log_info "Configuring FHS profile: disabling bare-metal/cluster services in $(basename "${PROFILE_CARD}")"
         local svc
-        for svc in mios-ceph mios-k3s mios-guacamole mios-pxe-hub mios-guacamole-postgres mios-guacd mios-cockpit-link; do
+        for svc in mios-k3s mios-guacamole mios-pxe-hub mios-guacamole-postgres mios-guacd mios-cockpit-link; do
             sed -i -E "s/^([[:space:]]*${svc}[[:space:]]*=[[:space:]]*)true/\1false/g" "${PROFILE_CARD}"
         done
     fi
@@ -1371,7 +1337,7 @@ deploy_system_prompt() {
     install -d -m 0755 /etc/mios/ai
 
     local src_local prompt_url
-    src_local="$(dirname "${BASH_SOURCE[0]}")/system-prompt.md"
+    src_local="${ROOT}/system-prompt.md"
     prompt_url="https://raw.githubusercontent.com/mios-dev/mios-bootstrap/${DEFAULT_BRANCH}/system-prompt.md"
 
     if [[ -f "$src_local" ]]; then
@@ -1535,86 +1501,44 @@ _resolve_mios_toml() {
     return 1
 }
 
-_get_pkgs_from_file() {
-    local category="$1"
-    local file="$2"
-    [[ -f "$file" ]] || return 1
-
-    awk -v section="packages.${category}" '
-        /^\[/ {
-            in_section = 0
-            collecting = 0
-            line = $0
-            sub(/^\[/, "", line); sub(/\][[:space:]]*$/, "", line)
-            gsub(/[[:space:]]/, "", line)
-            if (line == section) in_section = 1
-            next
-        }
-        in_section && /^[[:space:]]*pkgs[[:space:]]*=/ {
-            sub(/^[^=]*=[[:space:]]*/, "", $0)
-            collecting = 1
-        }
-        collecting {
-            print
-            if ($0 ~ /\][[:space:]]*$/) { collecting = 0 }
-        }
-    ' "$file" \
-        | tr -d '[]' \
-        | tr ',' '\n' \
-        | sed -E "s/[[:space:]]*\"([^\"]*)\"[[:space:]]*\$/\\1/" \
-        | sed '/^[[:space:]]*$/d' \
-        | sed -E 's/[[:space:]]*#.*$//' \
-        | tr '\n' ' '
+# The packages of every enabled [packages.*] section whose name matches $1; the host's mios.toml wins. A text
+# search took words out of the comments for package names, and dnf then refused the whole list.
+_packages_matching() {
+    python3 -I - "$1" "${MIOS_TOML_LAYERS:-/etc/mios/mios.toml:/usr/share/mios/mios.toml}" <<'PY'
+import os, re, sys, tomllib
+layers = []
+for path in filter(os.path.isfile, sys.argv[2].split(":")):
+    with open(path, "rb") as handle:
+        layers.append(tomllib.load(handle).get("packages", {}))
+packages = {}
+for name in dict.fromkeys(key for layer in layers for key in layer if re.match(sys.argv[1], key)):
+    found = [layer[name] for layer in layers if isinstance(layer.get(name), dict)]
+    if next((section["enable"] for section in found if "enable" in section), True):
+        packages.update(dict.fromkeys(next((section["pkgs"] for section in found if section.get("pkgs")), [])))
+print(*packages)
+sys.exit(not packages)
+PY
 }
 
 get_packages_from_toml() {
-    local category="$1"
-    local pkgs
-
-    if [[ -f "/etc/mios/mios.toml" ]]; then
-        pkgs=$(_get_pkgs_from_file "$category" "/etc/mios/mios.toml")
-        if [[ -n "${pkgs// }" ]]; then
-            echo "$pkgs"
-            return 0
-        fi
-    fi
-
-    if [[ -f "/usr/share/mios/mios.toml" ]]; then
-        pkgs=$(_get_pkgs_from_file "$category" "/usr/share/mios/mios.toml")
-        if [[ -n "${pkgs// }" ]]; then
-            echo "$pkgs"
-            return 0
-        fi
-    fi
-
-    return 1
+    _packages_matching "${1}\$"
 }
 
+# Stage 55 compiles the native programs before any stage can install the toolchain, so that is not excluded.
 get_all_packages_except() {
-    local excl="^(repos|kernel|k3s-selinux-build|looking-glass-build|cockpit-plugins-build|self-build|build-toolchain)$"
-    local master_toml
-    master_toml="$(_resolve_mios_toml)"
-    [[ -n "$master_toml" ]] || return 1
+    _packages_matching '(?!(repos|kernel|windows|k3s-selinux-build|looking-glass-build|cockpit-plugins-build|self-build)$)'
+}
 
-    local categories
-    categories=$(awk '/^\[packages\./ {
-        line = $0
-        sub(/^\[packages\./, "", line)
-        sub(/\][[:space:]]*$/, "", line)
-        gsub(/[[:space:]]/, "", line)
-        print line
-    }' "$master_toml")
-
-    local cat pkgs
-    for cat in $categories; do
-        if [[ ! "$cat" =~ $excl ]]; then
-            pkgs=$(get_packages_from_toml "$cat")
-            if [[ -n "$pkgs" ]]; then
-                echo -n "$pkgs "
-            fi
-        fi
-    done
-    echo ""
+# What an image has before its stages run and a plain Fedora installation lacks: the login with its
+# name and uid 1000, and the MCP runtime.
+prepare_fedora_host() {
+    write_host_identity "${LINUX_USER}" || return 1
+    claim_login || return 1
+    export MIOS_IDENTITY_USERNAME="${LINUX_USER}"
+    if ! python3.13 /usr/libexec/mios/mios-mcp-server --install-native --source-root /; then
+        log_err "The MCP runtime could not be installed"
+        return 1
+    fi
 }
 
 trigger_mios_install() {
@@ -1638,7 +1562,7 @@ trigger_mios_install() {
     case "${INSTALL_MODE}" in
         bootc)
             log_info "Switching bootc deployment to ${IMAGE_TAG}"
-            # A fresh no-cred host pulls IMAGE_TAG. If ghcr.io/mios-dev/mios is a
+            # A fresh no-cred host pulls IMAGE_TAG. If ghcr.io/mios-developer/mios is a
             # PRIVATE package the pull fails; log in first when a token is present,
             # otherwise assume the package is public. (The GH PAT prompt earlier
             # feeds git creds, not this bootc pull.)
@@ -1779,13 +1703,19 @@ trigger_mios_install() {
             if [[ -n "$pkgs" ]]; then
                 log_info "Installing full 'MiOS' component stack..."
                 spin_start "dnf install (this takes several minutes)"
+                # One name that no repository offers must not withhold the rest. What a stage cannot do
+                # without, it installs strictly itself.
                 # shellcheck disable=SC2086
-                if ! $dnf_cmd install -y --best $pkgs; then
+                if ! $dnf_cmd install -y --best --skip-unavailable $pkgs; then
                     spin_stop
                     log_err "System package installation failed"
                     return 1
                 fi
                 spin_stop
+                local absent
+                # shellcheck disable=SC2086
+                absent="$(LC_ALL=C rpm -q --whatprovides $pkgs | sed -n 's/^no package provides //p' | paste -sd ' ')" || true
+                [[ -z "$absent" ]] || log_warn "No repository offers: ${absent}"
                 log_ok "Package installation complete"
             else
                 log_err "No system packages resolved from mios.toml"
@@ -1805,6 +1735,8 @@ trigger_mios_install() {
                 fi
             fi
 
+            prepare_fedora_host || return 1
+
             spin_start "Running systemd-sysusers"
             if ! systemd-sysusers; then
                 spin_stop
@@ -1819,23 +1751,15 @@ trigger_mios_install() {
                 return 1
             fi
             spin_stop
-            # 5. Native catalog, then the Quadlet stages that dispatch to it. The
-            # root merge put these stages at /automation; a missing one is a
-            # broken merge, not an optional step.
-            local stage
-            for stage in 55-native-build.sh 33-generate-quadlets.sh 34-render-quadlets.sh; do
-                if [[ ! -f "/automation/${stage}" ]]; then
-                    log_err "The merged root lacks /automation/${stage}"
-                    return 1
-                fi
-                spin_start "Running ${stage}"
-                if ! bash "/automation/${stage}"; then
-                    spin_stop
-                    log_err "Provisioning stage ${stage} failed"
-                    return 1
-                fi
-                spin_stop
-            done
+            # 5. Every [build.phases] stage a running machine takes, native programs first. The runner
+            # goes on after a failed stage and keeps the receipt, so one unreachable download does not
+            # withhold the stages after it; the failure is returned once the rest is in place.
+            local stages_rc=0
+            python3 /automation/mios-apply --apply || stages_rc=$?
+            if [[ $stages_rc -ne 0 && $stages_rc -ne 3 ]]; then
+                log_err "The install stages could not be run"
+                return 1
+            fi
             if ! /usr/libexec/mios/miosd native-runtime-check --root /; then
                 log_err "Native runtime catalog is incomplete (miosd native-runtime-check)"
                 return 1
@@ -1854,6 +1778,10 @@ trigger_mios_install() {
                 fi
                 spin_stop
                 log_ok "Systemd daemon reloaded"
+            fi
+            if [[ $stages_rc -ne 0 ]]; then
+                log_err "Some MiOS stages failed: 'sudo python3 /automation/mios-apply --apply --resume' runs only those again"
+                return 3
             fi
             log_ok "FHS system init complete"
             ;;
@@ -1877,6 +1805,8 @@ reboot_prompt() {
 do_install_core() {
     local mode="${1:-fhs}"
 
+    # curl | bash leaves a pipe as the input: the prompts read the terminal when there is one.
+    if [[ ! -t 0 ]] && { : < /dev/tty; } 2>/dev/null; then exec < /dev/tty; fi
     initialize_dynamic_branding
     require_root
     log_phase "Phase-0 -- mios-bootstrap (Total Root Merge Mode)"
@@ -1899,7 +1829,11 @@ do_install_core() {
     # Phase-1 (overlay merge) and Phase-2 (build / package install) happen
     # inside trigger_mios_install. System groups are created there before
     # apply_user_profile needs them.
-    trigger_mios_install
+    # Status 3: the system is in place but a stage failed. The operator's account and
+    # profile are still set up; the installation reports the failure at the end.
+    local system_rc=0
+    trigger_mios_install || system_rc=$?
+    [[ $system_rc -eq 0 || $system_rc -eq 3 ]] || return "$system_rc"
 
     # Phase-3a: deploy AI system prompt to host /etc/ AND every existing user home.
     deploy_system_prompt
@@ -1912,6 +1846,11 @@ do_install_core() {
     # newly-created user's home (idempotent on re-run).
     if ! stage_user_profile_artifacts; then
         log_err "Installation incomplete: operator credential NOT recorded. Resolve the reported operator-tier error and save the credential with mios.html before applying it to services."
+        return 1
+    fi
+
+    if [[ $system_rc -ne 0 ]]; then
+        log_err "Installation incomplete: 'sudo python3 /automation/mios-apply --status' lists what is missing"
         return 1
     fi
 
@@ -2001,7 +1940,7 @@ if (( FORBIDS_ROOT )) && [[ "$(id -u)" -eq 0 ]]; then
 fi
 
 if (( REQUIRES_ROOT )); then
-    mios_self_elevate "$0" "${ORIG_ARGS[@]}"
+    mios_self_elevate bash "$0" "${ORIG_ARGS[@]}"
 fi
 
 resolve_target_prereqs "$TARGET"

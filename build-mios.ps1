@@ -161,8 +161,18 @@ function Invoke-MiosNativeImageBuild([string]$Root, [string]$Machine) {
         if ($env:MIOS_RPM_SIGNING_KEY_FILE -cnotmatch '^/[A-Za-z0-9._+/-]+$') { throw 'MIOS_RPM_SIGNING_KEY_FILE must name an absolute file inside MiOS-DEV using only A-Z a-z 0-9 . _ + / -' }
         $buildEnv += "MIOS_RPM_SIGNING_KEY_FILE=$($env:MIOS_RPM_SIGNING_KEY_FILE)"
     }
-    & wsl.exe -d $catalog.Distribution -u root -- env @buildEnv /usr/bin/miosd image-build --root $catalog.LinuxRoot --target all | ForEach-Object { Write-Host $_ }
-    return $LASTEXITCODE
+    # The Containerfile copies the Portal browser from .staged-portal, which is not in git.
+    $staged = "$($catalog.LinuxRoot)/.staged-portal"
+    & wsl.exe -d $catalog.Distribution -u root -- rm -rf $staged | Out-Null
+    try {
+        & wsl.exe -d $catalog.Distribution -u root -- bash "$($catalog.LinuxRoot)/tools/stage-portal.sh" | ForEach-Object { Write-Host $_ }
+        if ($LASTEXITCODE -ne 0) { throw 'The Portal browser could not be staged in MiOS-DEV' }
+        & wsl.exe -d $catalog.Distribution -u root -- env @buildEnv /usr/bin/miosd image-build --root $catalog.LinuxRoot --target all | ForEach-Object { Write-Host $_ }
+        $result = $LASTEXITCODE
+    } finally {
+        & wsl.exe -d $catalog.Distribution -u root -- rm -rf $staged | Out-Null
+    }
+    return $result
 }
 
 function Install-MiosNativeWindowsArtifact([string]$Root, [string]$Machine, [string]$Binary, [string]$Destination, [string]$ServiceName = '') {
@@ -267,6 +277,8 @@ if (Test-Path $buildModuleDir) {
 $script:_MiosTomlCache = @{}
 function Resolve-MiosTomlLayers {
     if ($script:_MiosTomlCache.ContainsKey('_layers')) { return $script:_MiosTomlCache['_layers'] }
+    # Never the checkout in C:\MiOS: every signed-in account can write there, and the layers below bound what an elevated
+    # step opens. Get-MiOS.ps1 keeps the copies in usr\share\mios and etc\mios writable by administrators only.
     $layers = @()
     $sysDrive = if ($env:SystemDrive) { $env:SystemDrive } else { 'C:' }
     foreach ($p in @(
@@ -274,7 +286,6 @@ function Resolve-MiosTomlLayers {
         (Join-Path $env:APPDATA 'MiOS\mios.toml'),
         (Join-Path $sysDrive 'etc\mios\mios.toml'),
         (Join-Path $sysDrive 'usr\share\mios\mios.toml'),
-        (Join-Path $sysDrive 'MiOS\usr\share\mios\mios.toml'),
         'M:\etc\mios\mios.toml',
         'M:\usr\share\mios\mios.toml'
     )) {
@@ -289,8 +300,7 @@ function Resolve-MiosTomlLayers {
         }
     }
     $primaryVendor = Join-Path $sysDrive 'usr\share\mios\mios.toml'
-    $altVendor = Join-Path $sysDrive 'MiOS\usr\share\mios\mios.toml'
-    if (-not (Test-Path -LiteralPath $primaryVendor) -and -not (Test-Path -LiteralPath $altVendor) -and -not (Test-Path -LiteralPath 'M:\usr\share\mios\mios.toml')) {
+    if (-not (Test-Path -LiteralPath $primaryVendor) -and -not (Test-Path -LiteralPath 'M:\usr\share\mios\mios.toml')) {
         try {
             $cb  = [int][double]::Parse((Get-Date -UFormat %s))
             $ref = if ($null -ne $MiosRef) { $MiosRef } else { 'main' }
@@ -1488,7 +1498,7 @@ function New-SeededConfiguratorHtml {
         $htmlText = [IO.File]::ReadAllText($HtmlPath)
         $tomlText = [IO.File]::ReadAllText($TomlPath, (New-Object System.Text.UTF8Encoding($false)))
         $json = ConvertTo-Json -InputObject $tomlText -Compress
-        $json = $json.Replace('</', '<\/')
+        $json = $json.Replace('<', '\u003c')
         $seedTag = "<script>window.MIOS_BOOTSTRAP_TOML = $json;</script>`n"
         $headEnd = $htmlText.LastIndexOf('</head>', [StringComparison]::OrdinalIgnoreCase)
         if ($headEnd -lt 0) { return $HtmlPath }
@@ -1641,8 +1651,8 @@ echo "[configurator] save target: $DL_DIR/mios.toml"
 
     Write-Host ""
     Write-Host "  In Epiphany on the Windows desktop:" -ForegroundColor Cyan
-    Write-Host "    1. Click 'Pick file' (or 'Open (fallback)') -> ~/Downloads/mios.toml" -ForegroundColor Gray
-    Write-Host "    2. Edit identity / AI / desktop / flatpaks / quadlets" -ForegroundColor Gray
+    Write-Host "    1. Click 'Open a file' -> ~/Downloads/mios.toml" -ForegroundColor Gray
+    Write-Host "    2. Change what you want" -ForegroundColor Gray
     Write-Host "    3. Click 'Save' -- the file overwrites ~/Downloads/mios.toml" -ForegroundColor Gray
     Write-Host ""
     $null = Read-Host "  Press Enter when finished editing in Epiphany"
@@ -3186,29 +3196,9 @@ else
     echo "[quadlet-overlay] WARN: no usable MiOS login for [identity].username; wsl.conf [user].default left as it is"
 fi
 
-echo "[quadlet-overlay] container-host prerequisites for mios user ..."
-if id mios >/dev/null 2>&1; then
-    if ! grep -q '^mios:' /etc/subuid 2>/dev/null; then
-        echo 'mios:524288:65536' | sudo tee -a /etc/subuid >/dev/null
-        echo "[quadlet-overlay]   /etc/subuid: mios:524288:65536"
-    fi
-    if ! grep -q '^mios:' /etc/subgid 2>/dev/null; then
-        echo 'mios:524288:65536' | sudo tee -a /etc/subgid >/dev/null
-        echo "[quadlet-overlay]   /etc/subgid: mios:524288:65536"
-    fi
-    if command -v loginctl >/dev/null 2>&1; then
-        sudo loginctl enable-linger mios 2>/dev/null || true
-        echo "[quadlet-overlay]   loginctl enable-linger mios"
-    fi
-    sudo install -d -m 0755 /var/home 2>/dev/null || true
-    sudo install -d -m 0755 -o mios -g mios /var/home/mios 2>/dev/null || \
-        sudo install -d -m 0755 /var/home/mios
-    if [[ -d /etc/skel ]]; then
-        sudo cp -an /etc/skel/. /var/home/mios/ 2>/dev/null || true
-        sudo chown -R mios:mios /var/home/mios 2>/dev/null || true
-        echo "[quadlet-overlay]   /var/home/mios reconciled against /etc/skel (cp -an, idempotent)"
-    fi
-fi
+# The login (uid 1000): MiOS groups, container ID ranges and linger. "mios" is the system account sysusers made.
+sudo env MIOS_LIVE_APPLY=1 bash /automation/11-user.sh 2>&1 | sed 's/^/[quadlet-overlay]   /' \
+    || echo "[quadlet-overlay] WARN: automation/11-user.sh failed"
 
 if [[ -d /var/lib/flatpak/exports/share/applications ]]; then
     for _df in /var/lib/flatpak/exports/share/applications/*.desktop; do
@@ -4220,21 +4210,15 @@ else:
         Write-Log "WARN: /etc/wsl.conf configuration: $($_.Exception.Message)" "WARN"
     }
 
-    # Reconcile mios user home directory, permissions, and system directory access
+    # Reconcile system directory access
     try {
-        $reconcileCmd = "if id mios >/dev/null 2>&1; then " +
-                        "mkdir -p /var/home/mios/.cache/oh-my-posh /var/home/mios/.config 2>/dev/null; " +
-                        "chown -R mios:mios /var/home/mios 2>/dev/null || true; " +
-                        "chmod 700 /var/home/mios/.cache 2>/dev/null || true; " +
-                        "if [ -d /home/mios ]; then chown -R mios:mios /home/mios 2>/dev/null || true; fi; " +
-                        "fi; " +
-                        "chmod 755 /etc/sudoers.d 2>/dev/null || true; " +
+        $reconcileCmd = "chmod 755 /etc/sudoers.d 2>/dev/null || true; " +
                         "chmod 444 /etc/sudoers.d/* 2>/dev/null || true; " +
                         "chmod 755 /etc/fapolicyd 2>/dev/null || true; " +
                         "chmod 644 /etc/fapolicyd/fapolicyd.rules 2>/dev/null || true"
         & wsl.exe -d $targetDistro --user root --exec bash -c $reconcileCmd 2>&1 | ForEach-Object { Write-Log "wsl-reconcile: $_" }
     } catch {
-        Write-Log "WARN: mios home directory reconciliation: $($_.Exception.Message)" "WARN"
+        Write-Log "WARN: system directory reconciliation: $($_.Exception.Message)" "WARN"
     }
 
     # Terminate distro so systemd boots as PID 1 on next launch with clean wsl.conf
@@ -5952,6 +5936,22 @@ function Install-MiosWindowsTools {
     Install-MiosWindowsTools
 }
 
+# The Windows host is the machine's tailnet node; its MiOS-DEV guest has none. As mios-tailscale-sync does on Linux
+# ([tailscale]): the node is named after the mainboard, and every machine offers itself as an exit node.
+function Set-MiosTailnetNode {
+    param([string]$Board, [string]$Tailscale = (Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'))
+    if (-not (Test-Path -LiteralPath $Tailscale -PathType Leaf)) {
+        Log-Warn 'Tailscale is not installed: this machine is not on the tailnet'
+        return
+    }
+    if (-not $Board) { $Board = [string](Get-CimInstance Win32_BaseBoard).Product }
+    $settings = @('set', '--advertise-exit-node')
+    if ($Board.ToUpperInvariant() -cmatch '\b[A-Z]{1,3}\d{2,4}[A-Z]?\b') { $settings += "--hostname=mios-$($Matches[0].ToLowerInvariant())" }
+    & $Tailscale @settings 2>&1 | ForEach-Object { Write-Log "tailscale: $_" }
+    if ($LASTEXITCODE -eq 0) { Log-Ok 'Tailnet node set: sign in to Tailscale if this machine is new' }
+    else { Log-Warn "tailscale set failed (exit $LASTEXITCODE)" }
+}
+
 function Install-MiOSTmuxProfile {
     param([switch]$Required)
     # Bootstrap may run before the native catalog is installed. Final installation
@@ -6406,6 +6406,18 @@ function New-MiosIcon {
     foreach ($p in $icoBlocks) { $bw.Write($p) }
     $bw.Flush(); $bw.Close(); $fs.Close()
     foreach ($bmp in $bitmaps) { $bmp.Dispose() }
+}
+
+function Set-MiosGuestKeepAlive {
+    # [wsl2].keep_alive: the guest starts at this account's logon and stays open. The staged script does all of it in the
+    # account's own profile, so a standard account's install gets it too.
+    param([Parameter(Mandatory)][string]$Root)
+    $script = Join-Path $Root 'usr\share\mios\windows\mios-wsl-keepalive.ps1'.Replace('\', [string][IO.Path]::DirectorySeparatorChar)
+    if (-not (Test-Path -LiteralPath $script)) { Log-Warn "MiOS-DEV keep-alive: $script is missing; WSL stops the guest when it is idle"; return }
+    $keepAlive = [bool](Get-MiosTomlValue -Section 'wsl2' -Key 'keep_alive' -Default $true)
+    $result = if ($keepAlive) { & $script -Install -FromConfig -Distro (Resolve-MiosBuilderDistribution $DevDistro) }
+              else { & $script -Uninstall -FromConfig }
+    Log-Ok "MiOS-DEV keep-alive: $($result -join ' ')"
 }
 
 function Install-MiosLauncher {
@@ -7353,139 +7365,8 @@ $endMark
         Log-Warn 'User scope: MiOS wallpaper service setup deferred (requires elevation); verified per-user binary retained; existing machine service unchanged'
     }
 
-            # Register MiOS-Autostart (AtLogon trigger, RunLevel Highest, hidden).
-            # NOTE: aa5f216e replaced the enclosing mios-gui-watch `if ($_gwSrc) { try {`
-            # (which defined $_runKey/$_pwsh) with the mios-wallpaperd block above but
-            # left this block orphaned -> re-establish those vars + a standalone try/catch.
-            $_runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-            if (-not (Test-Path $_runKey)) { New-Item -Path $_runKey -Force | Out-Null }
-            $_pwsh = (Get-Command pwsh.exe -ErrorAction SilentlyContinue).Source
-            if (-not $_pwsh) { $_pwsh = "$env:ProgramFiles\PowerShell\7\pwsh.exe" }
-            try {
-            $_autostartEnabled = Get-MiosTomlValue -Section 'bootstrap.autostart' -Key 'enable' -Default $true
-            if ($_autostartEnabled -eq 'true') { $_autostartEnabled = $true }
-            elseif ($_autostartEnabled -eq 'false') { $_autostartEnabled = $false }
-            if ($_autostartEnabled -isnot [bool]) { $_autostartEnabled = $true }
-
-            if ($_autostartEnabled) {
-                # Ensure local ProgramData\MiOS directory exists
-                $hostProgData = Join-Path $env:ProgramData 'MiOS'
-                if (-not (Test-Path $hostProgData)) { New-Item -ItemType Directory -Path $hostProgData -Force | Out-Null }
-                $autostartScript = Join-Path $hostProgData 'mios-autostart.ps1'
-                $autostartBody = @"
-`$logPath = "C:\ProgramData\MiOS\logs\autostart.log"
-`$null = New-Item -ItemType Directory -Path (Split-Path `$logPath) -Force -ErrorAction SilentlyContinue
-`$null = New-Item -ItemType File -Path `$logPath -Force -ErrorAction SilentlyContinue
-function Log {
-    param(`$msg)
-    "`$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - `$msg" | Out-File -FilePath `$logPath -Append -Encoding UTF8
-}
-Log "MiOS Autostart triggered."
-`$env:PATH = [Environment]::GetEnvironmentVariable('PATH','Machine') + ';' + [Environment]::GetEnvironmentVariable('PATH','User')
-if (Get-Command podman -ErrorAction SilentlyContinue) {
-    try {
-        `$state = & podman machine list --format "{{.Running}}" --filter "name=$BuilderDistro" 2>&1
-        Log "Current state of machine '$BuilderDistro': `$state"
-        if (`$state -notmatch "true") {
-            Log "Starting machine '$BuilderDistro'..."
-            `$startOut = & podman machine start $BuilderDistro 2>&1
-            Log "Start output: `$startOut"
-        } else {
-            Log "Machine '$BuilderDistro' is already running."
-        }
-    } catch {
-        Log "Error starting machine: `$(`$_.Exception.Message)"
-    }
-} else {
-    Log "Error: podman command not found on PATH."
-}
-"@
-                Set-Content -Path $autostartScript -Value $autostartBody -Encoding UTF8
-                Log-Ok "Staged autostart script: $autostartScript"
-
-                $registered = $false
-                $runHiddenVbs = Join-Path $hostProgData 'bin\run-hidden.vbs'
-                if (-not (Test-Path -LiteralPath $runHiddenVbs)) { $runHiddenVbs = Join-Path $hostProgData 'run-hidden.vbs' }
-                if (-not (Test-Path -LiteralPath $runHiddenVbs)) {
-                    $vbsSrc = Join-Path $PSScriptRoot 'usr\share\mios\windows\run-hidden.vbs'
-                    if (Test-Path -LiteralPath $vbsSrc) { Copy-Item -LiteralPath $vbsSrc -Destination $runHiddenVbs -Force }
-                }
-                if (-not (Test-Path -LiteralPath $runHiddenVbs)) {
-                    $vbsDir = Split-Path $runHiddenVbs -Parent
-                    if (-not (Test-Path -LiteralPath $vbsDir)) { New-Item -ItemType Directory -Path $vbsDir -Force | Out-Null }
-                    @'
-' MiOS Run-Hidden launcher: executes processes in hidden window mode without spawning console frames or Windows Terminal popups
-Option Explicit
-Dim WshShell, args, cmd, i, arg
-Set WshShell = CreateObject("WScript.Shell")
-Set args = WScript.Arguments
-If args.Count > 0 Then
-    cmd = ""
-    For i = 0 To args.Count - 1
-        arg = args(i)
-        If InStr(arg, " ") > 0 And Left(arg, 1) <> """" Then
-            arg = """" & arg & """"
-        End If
-        If cmd = "" Then
-            cmd = arg
-        Else
-            cmd = cmd & " " & arg
-        End If
-    Next
-    WshShell.Run cmd, 0, False
-End If
-'@ | Set-Content -Path $runHiddenVbs -Encoding ASCII -Force
-                }
-                $wscriptExe = Join-Path $env:SystemRoot 'System32\wscript.exe'
-                $serviceTool = Join-Path $hostProgData 'bin\MiosServiceTool.exe'
-                if (-not (Test-Path -LiteralPath $serviceTool)) {
-                    $svcSrc = Join-Path $PSScriptRoot 'usr\share\mios\windows\MiosServiceTool.exe'
-                    if (Test-Path -LiteralPath $svcSrc) { Copy-Item -LiteralPath $svcSrc -Destination $serviceTool -Force }
-                }
-                $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-                if (-not (Test-Path -LiteralPath $psExe)) {
-                    $psExe = if ($_pwsh -and (Test-Path -LiteralPath $_pwsh)) { $_pwsh } else { 'powershell.exe' }
-                }
-
-                if (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue) {
-                    try {
-                        if (Test-Path -LiteralPath $runHiddenVbs) {
-                            $action = New-ScheduledTaskAction -Execute $wscriptExe -Argument "//B //Nologo `"$runHiddenVbs`" `"$psExe`" -NoProfile -ExecutionPolicy Bypass -File `"$autostartScript`""
-                        } elseif (Test-Path -LiteralPath $serviceTool) {
-                            $action = New-ScheduledTaskAction -Execute $serviceTool -Argument "-Run `"$psExe`" -NoProfile -ExecutionPolicy Bypass -File `"$autostartScript`""
-                        } else {
-                            throw "Neither run-hidden.vbs (wscript.exe) nor MiosServiceTool.exe is available to prevent console window flashing."
-                        }
-                        $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-                        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
-                        $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
-                        $null = Register-ScheduledTask -TaskName 'MiOS-Autostart' -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force -ErrorAction Stop
-                        $registered = $true
-                        Log-Ok "MiOS-Autostart Scheduled Task registered (AtLogon, RunLevel Highest, hidden)."
-                    } catch {
-                        Log-Warn "Failed to register scheduled task: $($_.Exception.Message). Falling back to HKCU\Run..."
-                    }
-                } else {
-                    Log-Warn "Register-ScheduledTask cmdlet not available. Falling back to HKCU\Run..."
-                }
-
-                if (-not $registered) {
-                    if (Test-Path -LiteralPath $runHiddenVbs) {
-                        $_runValAutostart = '"{0}" //B //Nologo "{1}" "{2}" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "{3}"' -f $wscriptExe, $runHiddenVbs, $psExe, $autostartScript
-                    } elseif (Test-Path -LiteralPath $serviceTool) {
-                        $_runValAutostart = '"{0}" -Run "{1}" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "{2}"' -f $serviceTool, $psExe, $autostartScript
-                    } else {
-                        Log-Warn "Skipping HKCU\Run registration: no Subsystem 2 GUI runner available to prevent console window flash."
-                    }
-                    if ($_runValAutostart) {
-                        Set-ItemProperty -Path $_runKey -Name 'MiOS-Autostart' -Value $_runValAutostart -Type String -Force
-                        Log-Ok "MiOS-Autostart registered in HKCU\Run (fallback)."
-                    }
-                }
-            }
-        } catch {
-            Log-Warn "MiOS-Autostart staging failed: $($_.Exception.Message)"
-        }
+    # Register MiOS-Autostart (MiOS-DEV starts at each logon and stays open: [wsl2].keep_alive).
+    try { Set-MiosGuestKeepAlive -Root $MiosRepoDir } catch { Log-Warn "MiOS-DEV keep-alive: $($_.Exception.Message)" }
 
     # Native client setup builds the Rust Windows-subsystem launcher inside
     # MiOS-DEV before creating shortcuts. Its startup renders the runtime SSOT.
@@ -7675,11 +7556,9 @@ End If
             forge_http       = 8300
             open_webui       = 8033
             code_server      = 8800
-            hermes           = 8642
             guacamole_web    = 8080
             ceph_dashboard   = 8444
             cockpit          = 8090
-            llm_light        = 8450
         }
         # HTTPS for Cockpit + Ceph (self-signed; click through once). All
         # logins default to the global MiOS password (mios.toml [identity].
@@ -7692,11 +7571,13 @@ End If
             @{ Key='cockpit';          Name='MiOS Cockpit';                 Scheme='https'; Path='/' }
             @{ Key='forge_http';       Name='MiOS Forge';                   Scheme='http';  Path='/' }
             @{ Key='searxng';          Name='MiOS Search (SearXNG)';        Scheme='http';  Path='/' }
-            @{ Key='hermes';           Name='MiOS Hermes API';              Scheme='http';  Path='/v1/models' }
-            @{ Key='llm_light';        Name='MiOS LLM Light API';           Scheme='http';  Path='/' }
             @{ Key='guacamole_web';    Name='MiOS Guacamole';               Scheme='http';  Path='/guacamole/' }
             @{ Key='ceph_dashboard';   Name='MiOS Ceph Dashboard';          Scheme='https'; Path='/' }
         )
+        # An earlier install listed these, which are behind MiOS AI and no page of their own.
+        foreach ($_old in 'MiOS Hermes API', 'MiOS LLM Light API') {
+            Remove-Item -LiteralPath (Join-Path $servicesDir "$_old.url") -Force -ErrorAction SilentlyContinue
+        }
         $_svcCreated = 0
         foreach ($_w in $_webLinks) {
             if ($_defaultPorts.Contains($_w.Key)) {
@@ -7790,6 +7671,8 @@ End If
 # MAIN -- wrapped so the window NEVER closes on error
 # =============================================================================
 $ExitCode = 0
+# While this exists, the keep-alive (mios-wsl-keepalive.ps1) does not start the guest again: the install stops, exports and replaces it.
+$_installerRunning = New-Object Threading.Mutex($false, 'Global\MiOS-Installer')
 try {
 
 Try-ResizeConsole -Cols 80 -Rows 30
@@ -8575,7 +8458,9 @@ if [ -d /mnt/m/usr/share/mios ] && [ ! -e /usr/share/mios ]; then
 fi
 if ! id mios >/dev/null 2>&1; then
     set +e
-    useradd -m -s /bin/bash mios 2>/dev/null
+    # The uid and gid of every MiOS machine (mios.git usr/lib/sysusers.d/50-mios.conf), before the overlay brings that file.
+    groupadd -g 798 mios 2>/dev/null
+    useradd -r -u 799 -g mios -M -d /var/lib/mios -s /usr/sbin/nologin mios 2>/dev/null
     _useradd_rc=$?
     set -e
     if id mios >/dev/null 2>&1; then
@@ -8825,7 +8710,7 @@ exit 0
         else { Log-Warn "MiOS AI CLIs not installed ($($_aiVerdict.Detail))" }
     }
 
-    Set-Step "Reconciling mios home ownership + locale in $_wslDistroForTerm..."
+    Set-Step "Setting the locale in $_wslDistroForTerm..."
     & {
         $ErrorActionPreference = 'Continue'
         if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
@@ -8833,10 +8718,10 @@ exit 0
         }
         # Plain words only in the bash -c (no double-quotes / parens -- PowerShell
         # native-arg quoting mangles them passing to wsl.exe; see the dconf note).
-        & wsl.exe -d $_wslDistroForTerm --user root -- bash -c 'chown -R mios:mios /var/home/mios 2>/dev/null || true; echo LANG=C.utf8 > /etc/locale.conf; echo reconcile-done home=mios:mios locale=C.utf8' 2>&1 |
+        & wsl.exe -d $_wslDistroForTerm --user root -- bash -c 'echo LANG=C.utf8 > /etc/locale.conf; echo reconcile-done locale=C.utf8' 2>&1 |
             ForEach-Object { Write-Log "mios-reconcile: $_" }
     }
-    Log-Ok "mios home reconciled to mios:mios + dev-VM locale pinned to C.utf8"
+    Log-Ok "dev-VM locale pinned to C.utf8"
 
     Set-Step "wsl --shutdown so .wslconfig + /etc/wsl.conf take effect on next entry..."
     & wsl.exe --shutdown 2>&1 |
@@ -8870,6 +8755,7 @@ exit 0
 
     Restore-PodmanPrefix   # auto-recover from any previous rename
     Install-MiosWindowsTools   # winget install [packages.windows] (fastfetch, btop, pwsh, ...)
+    Set-MiosTailnetNode
     Install-WindowsBranding
     Install-MiOSTmuxProfile    # stage .tmux.conf and reload running tmux servers
 
@@ -9180,7 +9066,9 @@ if (-not `$Quiet) {
     if ((Read-Host "  Type 'yes' to confirm") -ne 'yes') { Write-Host '  Aborted.'; exit 0 }
 }
 
-# 1. Podman machine (every variant + global system reset)
+# 1. Podman machine (every variant + global system reset). The keep-alive goes first: it would start the guest again.
+`$KEEP = Join-Path `$env:LOCALAPPDATA 'MiOS\bin\mios-wsl-keepalive.ps1'
+if (Test-Path -LiteralPath `$KEEP) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File `$KEEP -Uninstall -FromConfig }
 Write-Host '  [1/13] Stopping + removing podman machines...' -ForegroundColor Cyan
 foreach (`$mch in @(`$B, 'MiOS-DEV','MiOS-BUILDER','podman-MiOS-DEV','podman-MiOS-BUILDER')) {
     if ([string]::IsNullOrWhiteSpace(`$mch)) { continue }
@@ -9552,6 +9440,7 @@ if (`$Purge) {
     }
     Show-Dashboard -Force
 } finally {
+    $_installerRunning.Dispose()
     # Drain stdout + Install-MiosLauncher's still-flushing log lines
     # before the final summary writes -- avoids the success-box-rows-
     # racing-with-launcher-tails rendering issue.

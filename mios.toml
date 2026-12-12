@@ -231,11 +231,11 @@ hub_shortcut_name    = "MiOS"
 # ----------------------------------------------------------------------------
 [identity]
 username  = "user"
-fullname = "MiOS Operator"
-hostname = "mios"
+fullname = "User"
+hostname = "user"
 shell     = "/bin/bash"
 groups    = ["wheel", "libvirt", "kvm", "video", "render", "input", "dialout", "docker"]
-default_password = "mios"
+default_password = ""
 
 # ----------------------------------------------------------------------------
 # [accounts] -- DB-backed account control plane (task_152/task_153)
@@ -435,6 +435,12 @@ llm_distributed = 8530    # Proof-gated native llama.cpp RPC model sharding; loo
 login_db = 8610     # the login database that machines share ([shared_login]), always encrypted
 mcp_gateway = 8710    # mios-mcp-gateway: the MCP servers behind the Portal's sign-in, tailnet via [tailscale.serve.routes.mcp_gateway]
 portal_tailnet = 8730     # the Portal for the tailnet: agent-pipe's second listener, where every request signs in. Loopback, published by [tailscale.serve.routes.portal]
+login_db_api = 8660     # Patroni's API of the login database, with three voters: the machine's tailnet address, machines' certificates only
+login_db_vote = 8670     # mios-login-vote, the etcd that Patroni asks: tailnet address and loopback, machines' certificates only
+login_db_vote_peer = 8680     # mios-login-vote between the three voting machines
+open_webui_app = 8230     # Open WebUI itself, on loopback only: everybody else goes through open_webui
+open_webui_tailnet = 8240     # Open WebUI's shared name on the tailnet: mios-owui-signin's second listener, where every request needs the Portal's sign-in. Loopback, published by [tailscale.serve.routes.open_webui]
+vnc_live = 8360     # mios-vnc-live: the same, sharing the live screen
 
 # ----------------------------------------------------------------------------
 # [ai] -- Local AI surface (Architectural Law 5: UNIFIED-AI-REDIRECTS).

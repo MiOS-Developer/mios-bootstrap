@@ -1,6 +1,6 @@
 # AI-hint: Powershell script to install Windows host CLI tools (e.g., pwsh, ripgrep, fzf) via winget (with checksum retry fallback) or direct GitHub downloads based on mios.toml definitions to prepare the host environment for MiOS terminal operations.
 # AI-related: mios-bootstrap, mios-seed, localhost:3030
-# AI-functions: Install-MiosWindowsTools, Configure-MiosBrowserAI, Find-MiosZenInstallDir, Install-MiosZenChrome, Register-MiosZenChromeRepair, Install-MiosPortalApp, Remove-MiosPortalApp, Install-MiosPortalLauncher
+# AI-functions: Install-MiosWindowsTools, Configure-MiosBrowserAI, Find-MiosZenInstallDir, Install-MiosZenChrome, Register-MiosZenChromeRepair, Install-MiosPortalApp, Remove-MiosPortalApp, Install-MiosPortalLauncher, Install-MiosPortalHome
 #Requires -Version 5.1
 # install-host-tools.ps1 -- Windows host CLI tool installation.
 #
@@ -1605,6 +1605,62 @@ function Remove-MiosPortalApp {
     else { Log-Ok "portal_app: disabled -- nothing of MiOS's installed" }
 }
 
+function Test-MiosDeveloperMode {
+    $v = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name 'AllowDevelopmentWithoutDevLicense' -ErrorAction SilentlyContinue).AllowDevelopmentWithoutDevLicense
+    return ("$v" -eq '1')
+}
+function Test-MiosElevated {
+    try { return ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltinRole]::Administrator) }
+    catch { return $false }
+}
+function Invoke-MiosPortalHomeRegister {
+    # Windows PowerShell 5.1 runs MiOS's register script (Add-AppxPackage, scheduled tasks); its output goes to the log.
+    param([string]$Script, [string[]]$Arguments)
+    try {
+        & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Script @Arguments 2>&1 | ForEach-Object { Write-Log ("portal-home: {0}" -f $_) }
+        return $LASTEXITCODE
+    } catch { Write-Log ("portal-home: {0}" -f $_.Exception.Message); return -1 }
+}
+function Install-MiosPortalHome {
+    # The MiOS Portal as Xbox mode's gaming home on this Windows host, the way MiOS-Xbox images do it: MiOS's
+    # usr/libexec/mios/win/xbox/render_spec.py --portal-home-config renders the register script's inputs from the layered
+    # SSOT ([windows.xbox.portal_home], [windows.xbox.xbox].home_app) re-rooted at this host's Portal install, then MiOS's
+    # Register-MiOSPortalHome.ps1 lays out (elevated) and registers the MiOS.PortalHome package for this user, makes it
+    # the gaming home (-SetHome: HKCU, and HKLM when elevated) and registers the \MiOS\ guard tasks (-InstallGuard) that
+    # write it again at every logon and startup. [portal_app].gaming_home = false skips it. Developer Mode is required
+    # (the gamingHome capability has only a development-catalog SCCD); it is never switched on here.
+    param([string]$StateRoot, [string]$Built, [string]$PortalDir, [string]$Root, [object[]]$Runners)
+    if (-not (Get-MiosPortalSetting -Key 'gaming_home' -Default $true)) { Log-Ok 'portal_app: gaming_home = false -- the MiOS Portal home is not set up'; return }
+    $sep = [string][IO.Path]::DirectorySeparatorChar
+    $renderer = Join-Path $Root ("usr/libexec/mios/win/xbox/render_spec.py" -replace '/', $sep)
+    $register = Join-Path $Root ("usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1" -replace '/', $sep)
+    $launcher = Join-Path $Root ("usr/share/mios/windows/portal/mios-portal-home.cs" -replace '/', $sep)
+    foreach ($f in @($renderer, $register, $launcher)) {
+        if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { Log-Warn ("portal_app: {0} is not in the MiOS checkout -- the MiOS Portal home is not set up" -f $f); return }
+    }
+    if (-not (Test-MiosDeveloperMode)) { Log-Warn 'portal_app: Developer Mode is off -- the MiOS Portal home needs it (Settings > System > For developers); not set up'; return }
+    $config = Join-Path $StateRoot 'portal-home.json'
+    $rendered = $false
+    foreach ($r in @($Runners | Where-Object { $_.Kind -eq 'python' })) {
+        $rc = Invoke-MiosPortalPython -Runner $r -Arguments @($renderer, '--portal-home-config', $config, '--pack', $Built, '--portal-dir', $PortalDir)
+        if ($rc -eq 0 -and (Test-Path -LiteralPath $config -PathType Leaf)) { $rendered = $true; break }
+        Log-Warn ("portal_app: render_spec.py --portal-home-config failed via {0} (exit {1})" -f $r.Label, $rc)
+    }
+    if (-not $rendered) { Log-Warn 'portal_app: no Windows Python rendered portal-home.json -- the MiOS Portal home is not set up'; return }
+    $elevated = Test-MiosElevated
+    $homeDir = "$((Get-Content -LiteralPath $config -Raw | ConvertFrom-Json).home_dir)"
+    $argv = @('-ConfigPath', $config, '-PortalDir', $PortalDir, '-LauncherSource', $launcher, '-SetHome', '-InstallGuard')
+    if (-not $elevated) {
+        if (-not (Test-Path -LiteralPath (Join-Path $homeDir 'AppxManifest.xml') -PathType Leaf)) {
+            Log-Warn ("portal_app: {0} is not laid out and this run is not elevated -- re-run the installer as administrator to set up the MiOS Portal home" -f $homeDir)
+            return
+        }
+        $argv += '-RegisterOnly'
+    }
+    $code = Invoke-MiosPortalHomeRegister -Script $register -Arguments $argv
+    if ($code -ne 0) { Log-Fail ("portal_app: Register-MiOSPortalHome.ps1 exited {0} -- the MiOS Portal home is not the gaming home" -f $code); return }
+    Log-Ok ("portal_app: MiOS Portal home registered and set as Xbox mode's home{0}" -f $(if ($elevated) { ' (this user and machine-wide)' } else { ' (this user; machine-wide needs an elevated run)' }))
+}
 function Install-MiosPortalApp {
     # Builds, verifies and installs the Windows MiOS Portal App (see the block comment above). Never leaves
     # the machine without a working previous install: a failed build or verify changes nothing, a failed
@@ -1777,6 +1833,9 @@ function Install-MiosPortalApp {
             Remove-MiosPortalRegistration -OwnedKeys $spec.OwnedKeys -Shared $spec.Shared
         }
         [IO.File]::WriteAllText($statePath, ([pscustomobject]$state | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+        # 5. Xbox mode (the full screen experience) boots into the Portal: MiOS's portal home package, as on MiOS-Xbox images.
+        try { Install-MiosPortalHome -StateRoot $stateRoot -Built $built -PortalDir $target -Root $root -Runners $runners }
+        catch { Log-Fail ("portal_app: MiOS Portal home setup failed: {0}" -f $_.Exception.Message) }
     } finally {
         if (Test-Path -LiteralPath $built) { Remove-Item -LiteralPath $built -Recurse -Force -ErrorAction SilentlyContinue }
     }

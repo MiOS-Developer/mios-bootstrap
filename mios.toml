@@ -1752,6 +1752,11 @@ file_types       = [".htm", ".html", ".xhtml", ".shtml", ".svg"]
 # file whose extension is in file_types; never a leading '-', a double quote or a control character -- and starts
 # <exe> -app <ini> -profile <profile_dir> -url <url>, so the running Portal opens it. No csc: the -osint command, warned.
 launcher_source  = "src/mios-portal-open.cs"                # bootstrap checkout first, then the MiOS checkout
+# Xbox mode's gaming home: after the Portal app installs, MiOS's portal home package (MiOS.PortalHome, the same one
+# MiOS-Xbox images carry: [windows.xbox.portal_home] in MiOS) is registered for this user and made the gaming home
+# (GamingHomeApp; machine-wide too when the installer runs elevated), with \MiOS\ guard tasks that set it again at
+# every logon and startup. Needs Developer Mode. false = leave the gaming home as it is.
+gaming_home      = true
 
 [agent_pipe]
 tool_max_iters = 15

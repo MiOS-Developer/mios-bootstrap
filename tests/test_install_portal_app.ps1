@@ -58,7 +58,8 @@ $names = @('Get-MiosPortalSetting', 'Expand-MiosPortalPath', 'ConvertTo-MiosPort
            'Test-MiosPortalStarts', 'Get-MiosPortalStartMenuDir', 'Get-MiosPortalRegistrySpec', 'Remove-MiosPortalRegistration',
            'Remove-MiosPortalApp', 'Install-MiosPortalApp', 'Install-MiosWindowsTools',
            'Get-MiosPortalWslDistros', 'Resolve-MiosPortalWslDistro', 'Invoke-MiosPortalPython', 'Confirm-MiosPortalPillow',
-           'Join-MiosPortalArgv', 'Test-MiosPortalOpenTarget', 'Find-MiosPortalCsc', 'Install-MiosPortalLauncher', 'Resolve-MiosZenChromeSource')
+           'Join-MiosPortalArgv', 'Test-MiosPortalOpenTarget', 'Find-MiosPortalCsc', 'Install-MiosPortalLauncher', 'Resolve-MiosZenChromeSource',
+           'Test-MiosDeveloperMode', 'Install-MiosPortalHome')
 $fns = @($tree.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $n.Name -and $null -eq $n.Parent.Parent.Parent }, $true))
 if ($parseErrors.Count -or $fns.Count -ne $names.Count) { Write-Error "production functions missing or unparsable ($($fns.Count)/$($names.Count))"; exit 1 }
 $definition = ($fns | Where-Object Name -ne 'Install-MiosWindowsTools' | ForEach-Object { $_.Extent.Text }) -join "`n`n"
@@ -145,15 +146,31 @@ if verb == "verify":
 sys.exit(2)
 '@ | Set-Content -LiteralPath (Join-Path $fakeMios $packerRel) -Encoding utf8NoBOM
 
+# MiOS's portal home inputs: a stub render_spec.py (logs its arguments, writes portal-home.json with home_dir under
+# the probe root) plus the register script and launcher source as plain files (Install-MiosPortalHome only checks them;
+# the register call itself is mocked in the probe).
+New-Item -ItemType Directory -Path (Join-Path $fakeMios 'usr/libexec/mios/win/xbox'), (Join-Path $fakeMios 'usr/share/mios/windows/portal') -Force | Out-Null
+@'
+import json, os, sys
+with open(os.environ["MIOS_FAKE_RENDER_LOG"], "a") as fh: fh.write(" ".join(sys.argv[1:]) + "\n")
+opt = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+if os.environ.get("MIOS_FAKE_RENDER") == "fail": sys.exit(2)
+with open(opt["--portal-home-config"], "w") as fh: json.dump({"schema": "mios-portal-home/1", "home_dir": os.environ["MIOS_FAKE_HOME_DIR"]}, fh)
+'@ | Set-Content -LiteralPath (Join-Path $fakeMios 'usr/libexec/mios/win/xbox/render_spec.py') -Encoding utf8NoBOM
+'# fixture' | Set-Content -LiteralPath (Join-Path $fakeMios 'usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1')
+'// fixture' | Set-Content -LiteralPath (Join-Path $fakeMios 'usr/share/mios/windows/portal/mios-portal-home.cs')
+
 # One Install-MiosPortalApp run in a fresh or reused fake Windows tree. Registry state is passed
 # in and out so a later run (e.g. enable = false) sees what an earlier run wrote.
 function Invoke-PortalProbe {
     param([string]$Definition, [string]$Root, [hashtable]$Toml = @{}, [string]$Mode = 'ok', [string]$Version = '140.0',
           [hashtable]$Registry = $null, [string]$MiosRoot = $fakeMios, [ValidateSet('present', 'installable', 'missing')][string]$Pil = 'present',
-          [ValidateSet('ok', 'fail', 'none')][string]$Csc = 'ok')
+          [ValidateSet('ok', 'fail', 'none')][string]$Csc = 'ok',
+          [switch]$PortalHome, [bool]$DevMode = $true, [bool]$Elevated = $true, [bool]$Layout = $false, [int]$RegisterExit = 0, [string]$Render = 'ok')
     $saved = @{}
     foreach ($n in @('APPDATA', 'LOCALAPPDATA', 'MIOS_FAKE_PACKER', 'MIOS_FAKE_FX_VERSION', 'MIOS_FAKE_PACKER_LOG', 'WINDIR',
-                     'MIOS_FAKE_PIL_FILE', 'MIOS_FAKE_PIP', 'MIOS_FAKE_PY_LOG', 'MIOS_FAKE_CSC', 'MIOS_FAKE_CSC_LOG')) { $saved[$n] = [Environment]::GetEnvironmentVariable($n, 'Process') }
+                     'MIOS_FAKE_PIL_FILE', 'MIOS_FAKE_PIP', 'MIOS_FAKE_PY_LOG', 'MIOS_FAKE_CSC', 'MIOS_FAKE_CSC_LOG',
+                     'MIOS_FAKE_RENDER_LOG', 'MIOS_FAKE_RENDER', 'MIOS_FAKE_HOME_DIR')) { $saved[$n] = [Environment]::GetEnvironmentVariable($n, 'Process') }
     if ($null -eq $Registry) { $Registry = @{} }
     $probeState = @{ ok = [Collections.Generic.List[string]]::new(); warn = [Collections.Generic.List[string]]::new(); fail = [Collections.Generic.List[string]]::new(); reg = $Registry }
     try {
@@ -165,6 +182,9 @@ function Invoke-PortalProbe {
         $env:MIOS_FAKE_PIP = if ($Pil -eq 'installable') { 'ok' } else { 'broken' }
         $env:WINDIR = if ($Csc -eq 'none') { $noCscWin } else { $fakeWin }
         $env:MIOS_FAKE_CSC = $Csc; $env:MIOS_FAKE_CSC_LOG = Join-Path $Root 'csc-calls.log'
+        $env:MIOS_FAKE_RENDER_LOG = Join-Path $Root 'render-calls.log'; $env:MIOS_FAKE_RENDER = $Render
+        $env:MIOS_FAKE_HOME_DIR = Join-Path $Root 'PortalHome'; $registerLog = Join-Path $Root 'register-calls.log'
+        if ($Layout) { New-Item -ItemType Directory -Path $env:MIOS_FAKE_HOME_DIR -Force | Out-Null; [IO.File]::WriteAllText((Join-Path $env:MIOS_FAKE_HOME_DIR 'AppxManifest.xml'), '<Package/>') }
         $MiosRepoDir = $MiosRoot
         $MiosBootstrapShadow = $repoRoot
         function Log-Ok { param([string]$Message) $probeState.ok.Add($Message) }
@@ -179,6 +199,7 @@ function Invoke-PortalProbe {
                 'portal_app|python' { return @($fakePy) }
                 'portal_app|wsl_fallback' { return 'false' }
                 'portal_app|start_timeout_s' { return 20 }
+                'portal_app|gaming_home' { return [bool]$PortalHome }
                 default { return $Default }
             }
         }
@@ -189,6 +210,9 @@ function Invoke-PortalProbe {
             if (-not $probeState.reg.ContainsKey($Key)) { $probeState.reg[$Key] = @{} }; $probeState.reg[$Key][$Name] = $Value }
         function Remove-MiosPortalRegValue { param([string]$Key, [string]$Name) if ($probeState.reg.ContainsKey($Key)) { $probeState.reg[$Key].Remove($Name) } }
         function Remove-MiosPortalRegKey { param([string]$Key) foreach ($k in @($probeState.reg.Keys)) { if ($k -eq $Key -or $k.StartsWith("$Key\")) { $probeState.reg.Remove($k) } } }
+        function Test-MiosDeveloperMode { $DevMode }
+        function Test-MiosElevated { $Elevated }
+        function Invoke-MiosPortalHomeRegister { param([string]$Script, [string[]]$Arguments) Add-Content -LiteralPath $registerLog -Value ("$Script " + ($Arguments -join ' ')); $RegisterExit }
         function Get-MiosPortalShortcutTarget { param([string]$Path) try { (Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json).target } catch { '' } }
         function New-MiosPortalShortcut { param([string]$Path, [string]$Target, [string]$Arguments, [string]$WorkingDirectory, [string]$Icon, [string]$Description, [string]$AppUserModelId)
             [IO.File]::WriteAllText($Path, ([ordered]@{ target = $Target; args = $Arguments; wd = $WorkingDirectory; icon = $Icon; aumid = $AppUserModelId } | ConvertTo-Json)) }
@@ -199,6 +223,7 @@ function Invoke-PortalProbe {
         [pscustomobject]@{
             error = $err; ok = ($probeState.ok -join "`n"); warn = ($probeState.warn -join "`n"); fail = ($probeState.fail -join "`n"); reg = $probeState.reg
             calls = (& $read $calls); pycalls = (& $read $env:MIOS_FAKE_PY_LOG); csccalls = (& $read $env:MIOS_FAKE_CSC_LOG)
+            rendercalls = @(& $read $env:MIOS_FAKE_RENDER_LOG); registercalls = @(& $read $registerLog)
         }
     } finally {
         foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n], 'Process') }
@@ -221,6 +246,30 @@ $cls = 'Software\Classes\MiOSPortalHTML'
 $foreignLnk = '{ "target": "C:\\MiOS\\mios-portal-frameless\\mios-portal-frameless.exe" }'
 
 # Scenarios shared by the positive cases and the mutants: each returns $true when the behaviour holds.
+function Test-PortalHome([string]$Def, [string]$Root) {
+    # elevated + Developer Mode: rendered from the built manifest at this host's install folder, then laid out,
+    # registered, made the home (-SetHome) and guarded (-InstallGuard) in one register call without -RegisterOnly
+    $p = Get-P $Root
+    $r = Invoke-PortalProbe $Def $Root -PortalHome
+    $cfg = Join-Path $p.state 'portal-home.json'
+    return ($null -eq $r.error -and -not $r.fail -and $r.rendercalls.Count -eq 1 -and
+        $r.rendercalls[0] -match ("--portal-home-config {0} --pack .+build-[0-9]+-1 --portal-dir {1}$" -f [regex]::Escape($cfg), [regex]::Escape($p.inst)) -and
+        $r.registercalls.Count -eq 1 -and $r.registercalls[0] -match '-SetHome -InstallGuard$' -and $r.registercalls[0] -notmatch 'RegisterOnly' -and
+        $r.registercalls[0] -match ([regex]::Escape("-ConfigPath $cfg -PortalDir $($p.inst) -LauncherSource ")) -and $r.ok -match 'MiOS Portal home registered')
+}
+function Test-PortalHomeRefusals([string]$Def, [string]$Root) {
+    # not elevated with no layout, Developer Mode off, gaming_home = false: no register call; a failing register is a failure
+    $a = Invoke-PortalProbe $Def (Join-Path $Root 'a') -PortalHome -Elevated $false
+    $b = Invoke-PortalProbe $Def (Join-Path $Root 'b') -PortalHome -DevMode $false
+    $c = Invoke-PortalProbe $Def (Join-Path $Root 'c')
+    $d = Invoke-PortalProbe $Def (Join-Path $Root 'd') -PortalHome -RegisterExit 3
+    $e = Invoke-PortalProbe $Def (Join-Path $Root 'e') -PortalHome -Elevated $false -Layout $true
+    return ($a.registercalls.Count -eq 0 -and $a.warn -match 'not elevated' -and
+        $b.registercalls.Count -eq 0 -and $b.rendercalls.Count -eq 0 -and $b.warn -match 'Developer Mode is off' -and
+        $c.registercalls.Count -eq 0 -and $c.rendercalls.Count -eq 0 -and
+        $d.fail -match 'exited 3' -and $d.ok -notmatch 'MiOS Portal home registered' -and
+        $e.registercalls.Count -eq 1 -and $e.registercalls[0] -match '-SetHome -InstallGuard -RegisterOnly$')
+}
 function Test-Idempotent([string]$Def, [string]$Root) {
     $p = Get-P $Root
     $null = Invoke-PortalProbe $Def $Root
@@ -653,6 +702,9 @@ try {
     Write-Host "`n[6b] code defaults == mios.toml [portal_app] (the Windows reader may not see the bootstrap layer)" -ForegroundColor Yellow
     Assert-Condition 'every [portal_app] key the code reads has a default equal to mios.toml' (Test-DefaultsMatchToml $definition) $script:defaultDrift
 
+    Write-Host "`n[6b] MiOS Portal home (Xbox mode's gaming home)" -ForegroundColor Yellow
+    Assert-Condition 'elevated + Developer Mode: rendered at the install folder, laid out, registered, made the home, guarded' (Test-PortalHome $definition (Join-Path $scratch 'home'))
+    Assert-Condition 'not elevated without a layout / Developer Mode off / gaming_home false: no register; register failure is a failure; layout present -> -RegisterOnly' (Test-PortalHomeRefusals $definition (Join-Path $scratch 'home-neg'))
     Write-Host "`n[7] negative side: production mutants must be caught" -ForegroundColor Yellow
     $mutants = @(
         @{ name = 'verify skipped'; find = "`$rc = Invoke-MiosPortalPacker -Runner `$r -Packer `$packer -Root `$root -Verb 'verify' -Dir `$out"; repl = '$rc = 0'; test = 'Test-VerifyFailNoSwap' },
@@ -705,6 +757,9 @@ try {
         @{ name = 'C# drops the scheme allowlist'; cs = $true; find = 'string.Equals(s, u.Scheme, StringComparison.OrdinalIgnoreCase)'; repl = 'true'; test = 'Test-CSharpRules' },
         @{ name = 'C# argv without -profile'; cs = $true; find = '"-profile", cfg.ProfileDir, '; repl = ''; test = 'Test-CSharpRules' },
         @{ name = 'C# config key renamed'; cs = $true; find = '[DataMember(Name = "profile_dir")]'; repl = '[DataMember(Name = "profile")]'; test = 'Test-CSharpRules' },
+        @{ name = 'portal home never made the home'; find = "'-SetHome', '-InstallGuard')"; repl = "'-InstallGuard')"; test = 'Test-PortalHome' },
+        @{ name = 'portal home ignores Developer Mode'; find = 'if (-not (Test-MiosDeveloperMode))'; repl = 'if ($false)'; test = 'Test-PortalHomeRefusals' },
+        @{ name = 'portal home registers without a layout'; find = 'if (-not (Test-Path -LiteralPath (Join-Path $homeDir ''AppxManifest.xml'') -PathType Leaf)) {'; repl = 'if ($false) {'; test = 'Test-PortalHomeRefusals' },
         @{ name = 'C# 6 syntax'; cs = $true; find = 'string r = u.AbsoluteUri;'; repl = 'string r = u?.AbsoluteUri;'; test = 'Test-CSharpRules' }
     )
     $csText = [IO.File]::ReadAllText($csSource)

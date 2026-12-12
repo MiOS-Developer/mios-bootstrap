@@ -9,7 +9,10 @@ if [[ -n "$source_path" && -f "$source_path" ]]; then
 else
     # A piped script has no checkout-relative path. Never search the caller's
     # working directory or its siblings for executable bootstrap files.
-    repo="${MIOS_BOOTSTRAP_REPO:-${MIOS_BOOTSTRAP_REPO_URL:-https://github.com/mios-dev/mios-bootstrap.git}}"
+    # MIOS_URLS_BOOTSTRAP_REPO is the one canonical name ([urls].bootstrap_repo);
+    # MIOS_BOOTSTRAP_REPO_URL is still read as a deprecated input for operator
+    # environments that set it before the rename.
+    repo="${MIOS_BOOTSTRAP_REPO:-${MIOS_URLS_BOOTSTRAP_REPO:-${MIOS_BOOTSTRAP_REPO_URL:-https://github.com/mios-dev/mios-bootstrap.git}}}"
     if [[ -d "$repo" ]]; then
         repo_root="$(cd -P -- "$repo" && pwd -P)"
     elif [[ "$repo" == /* || "$repo" == ./* || "$repo" == ../* ]]; then

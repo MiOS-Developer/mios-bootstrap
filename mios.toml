@@ -1239,7 +1239,7 @@ ansi_15_bright_white    = "#FFFFFF"   # pure white
 #     - auto  : detect host kind, prefer 'bootc switch' when available
 #     - bootc : force 'bootc switch' (fail if not bootc-managed)
 #     - fhs   : force the Total Root Merge path (clone + overlay)
-# Maps to MIOS_BOOTSTRAP_MODE, MIOS_REPO_URL, MIOS_BOOTSTRAP_REPO_URL.
+# Maps to MIOS_BOOTSTRAP_MODE, MIOS_URLS_REPO, MIOS_URLS_BOOTSTRAP_REPO.
 # ----------------------------------------------------------------------------
 [bootstrap]
 mode             = "auto"

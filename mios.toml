@@ -231,15 +231,11 @@ hub_shortcut_name    = "MiOS"
 # ----------------------------------------------------------------------------
 [identity]
 username  = "user"
-fullname  = "User"
-hostname  = "user"
+fullname = "MiOS Operator"
+hostname = "mios"
 shell     = "/bin/bash"
 groups    = ["wheel", "libvirt", "kvm", "video", "render", "input", "dialout", "docker"]
-# Vendor default first-boot credential. The autounattend accounts + the mios-svc
-# service account resolve to this (rotate on first run -- an answer-file/task cred
-# is temporary). Referenced by [autounattend.service].svc_password and the account
-# defaults; defining it here makes that SSOT chain resolve (was a dangling ref).
-default_password = ""
+default_password = "mios"
 
 # ----------------------------------------------------------------------------
 # [accounts] -- DB-backed account control plane (task_152/task_153)

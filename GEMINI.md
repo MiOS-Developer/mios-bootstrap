@@ -1,18 +1,7 @@
-<!-- AI-hint: Thin redirector entry stub for mios-bootstrap — the interactive installer + user-editable layer of MiOS. Defers all agent identity and system rules to AGENTS.md -> /usr/share/mios/ai/system.md and binds every agent to MIOS_AI_ENDPOINT per Architectural Law 5.
-     AI-related: AGENTS.md, /usr/share/mios/ai/system.md, /etc/mios/ai/system-prompt.md, ~/.config/mios/system-prompt.md, MIOS_AI_ENDPOINT, mios-llm-light, mios-agent-pipe, mios-pgvector -->
+<!-- AI-hint: Thin pointer for mios-bootstrap. Agents that read GEMINI.md instead of AGENTS.md follow the one constitution below; this file adds no rules of its own.
+     AI-related: AGENTS.md, /usr/share/mios/ai/system.md, /etc/mios/ai/system-prompt.md, ~/.config/mios/system-prompt.md, MIOS_AI_ENDPOINT -->
 # GEMINI.md
 
-> Canonical agent entry point: [`AGENTS.md`](AGENTS.md) → `/usr/share/mios/ai/system.md`.
-> This stub defers all runtime identity, architecture, and workflow policy to `AGENTS.md` and records only the layered prompt loading order and `MIOS_AI_ENDPOINT` binding.
+The canonical agent contract for this repository is `AGENTS.md` (loading order §10, endpoint contract §11, operating rules §13, persistence sanitization §14), which defers runtime identity to `/usr/share/mios/ai/system.md`.
 
-## Loading order
-
-Identity resolves through the three-layer SSOT (highest layer wins):
-
-1. Load `/usr/share/mios/ai/system.md` (vendor canonical, shipped in the image).
-2. Apply `/etc/mios/ai/system-prompt.md` if present (host/admin override, deployed by bootstrap).
-3. Apply `~/.config/mios/system-prompt.md` if present (per-user override, seeded from `etc/skel/` on first login).
-
-## Endpoint binding (Architectural Law 5)
-
-Every agent on the host binds strictly to **`MIOS_AI_ENDPOINT`** per **Architectural Law 5 (UNIFIED-AI-REDIRECTS)**: no hardcoded vendor URLs or ports, no vendor-cloud endpoints, and no proprietary protocols. Function-calling, structured outputs, and tool loops operate exclusively over the OpenAI-API-compatible surface backed by the local MiOS inference lanes (`mios-llm-light`, gated heavy GPU lanes), `agent-pipe` / MiOS-Hermes orchestration, and `mios-pgvector` memory.
+@AGENTS.md

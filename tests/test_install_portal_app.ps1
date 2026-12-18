@@ -59,7 +59,7 @@ $names = @('Get-MiosPortalSetting', 'Expand-MiosPortalPath', 'ConvertTo-MiosPort
            'Remove-MiosPortalApp', 'Install-MiosPortalApp', 'Install-MiosWindowsTools',
            'Get-MiosPortalWslDistros', 'Resolve-MiosPortalWslDistro', 'Invoke-MiosPortalPython', 'Confirm-MiosPortalPillow',
            'Join-MiosPortalArgv', 'Test-MiosPortalOpenTarget', 'Find-MiosPortalCsc', 'Install-MiosPortalLauncher', 'Resolve-MiosZenChromeSource',
-           'Test-MiosDeveloperMode', 'Install-MiosPortalHome')
+           'Test-MiosDeveloperMode', 'Install-MiosPortalHome', 'Test-MiosPortalMachineDir', 'Reset-MiosPortalAcl')
 $fns = @($tree.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $n.Name -and $null -eq $n.Parent.Parent.Parent }, $true))
 if ($parseErrors.Count -or $fns.Count -ne $names.Count) { Write-Error "production functions missing or unparsable ($($fns.Count)/$($names.Count))"; exit 1 }
 $definition = ($fns | Where-Object Name -ne 'Install-MiosWindowsTools' | ForEach-Object { $_.Extent.Text }) -join "`n`n"
@@ -125,7 +125,7 @@ if verb == "build":
     put("browser/application.ini", "[App]\nVendor=MiOS\nName=MiOS Portal\n")
     put("browser/chrome/icons/default/main-window.ico", "ico " + ver)
     put("browser/defaults/preferences/mios-portal-windows.js", "// MiOS Portal %s\n" % ver)
-    inst = "%LOCALAPPDATA%\\Programs\\MiOS Portal"
+    inst = os.environ.get("MIOS_FAKE_INST") or "%LOCALAPPDATA%\\Programs\\MiOS Portal"
     ini = inst + "\\browser\\application.ini"
     man = {"product": "MiOS Portal", "firefox_version": ver, "identity": {"vendor": "MiOS", "name": "MiOS Portal"}, "executable": "firefox.exe", "app_dir": "app",
            "files": files, "source_commit": "fixture",
@@ -166,15 +166,18 @@ function Invoke-PortalProbe {
     param([string]$Definition, [string]$Root, [hashtable]$Toml = @{}, [string]$Mode = 'ok', [string]$Version = '140.0',
           [hashtable]$Registry = $null, [string]$MiosRoot = $fakeMios, [ValidateSet('present', 'installable', 'missing')][string]$Pil = 'present',
           [ValidateSet('ok', 'fail', 'none')][string]$Csc = 'ok',
-          [switch]$PortalHome, [bool]$DevMode = $true, [bool]$Elevated = $true, [bool]$Layout = $false, [int]$RegisterExit = 0, [string]$Render = 'ok')
+          [switch]$PortalHome, [bool]$DevMode = $true, [bool]$Elevated = $true, [switch]$Machine, [bool]$Layout = $false, [int]$RegisterExit = 0, [string]$Render = 'ok')
     $saved = @{}
     foreach ($n in @('APPDATA', 'LOCALAPPDATA', 'MIOS_FAKE_PACKER', 'MIOS_FAKE_FX_VERSION', 'MIOS_FAKE_PACKER_LOG', 'WINDIR',
                      'MIOS_FAKE_PIL_FILE', 'MIOS_FAKE_PIP', 'MIOS_FAKE_PY_LOG', 'MIOS_FAKE_CSC', 'MIOS_FAKE_CSC_LOG',
-                     'MIOS_FAKE_RENDER_LOG', 'MIOS_FAKE_RENDER', 'MIOS_FAKE_HOME_DIR')) { $saved[$n] = [Environment]::GetEnvironmentVariable($n, 'Process') }
+                     'MIOS_FAKE_RENDER_LOG', 'MIOS_FAKE_RENDER', 'MIOS_FAKE_HOME_DIR', 'ProgramFiles', 'ProgramW6432', 'ProgramFiles(x86)', 'MIOS_FAKE_INST')) { $saved[$n] = [Environment]::GetEnvironmentVariable($n, 'Process') }
     if ($null -eq $Registry) { $Registry = @{} }
     $probeState = @{ ok = [Collections.Generic.List[string]]::new(); warn = [Collections.Generic.List[string]]::new(); fail = [Collections.Generic.List[string]]::new(); reg = $Registry }
     try {
         $env:LOCALAPPDATA = Join-Path $Root 'LocalAppData'; $env:APPDATA = Join-Path $Root 'AppData'
+        foreach ($n in @('ProgramW6432', 'ProgramFiles(x86)')) { [Environment]::SetEnvironmentVariable($n, $null, 'Process') }
+        $env:ProgramFiles = Join-Path $Root 'ProgramFiles'
+        $env:MIOS_FAKE_INST = if ($Machine) { '%ProgramFiles%\MiOS Portal' } else { '' }
         $env:MIOS_FAKE_PACKER = $Mode; $env:MIOS_FAKE_FX_VERSION = $Version; $env:MIOS_FAKE_PACKER_LOG = Join-Path $Root 'packer-calls.log'
         foreach ($d in @($env:LOCALAPPDATA, $env:APPDATA)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
         $env:MIOS_FAKE_PIL_FILE = Join-Path $Root 'pil-present'; $env:MIOS_FAKE_PY_LOG = Join-Path $Root 'python-calls.log'
@@ -246,6 +249,32 @@ $cls = 'Software\Classes\MiOSPortalHTML'
 $foreignLnk = '{ "target": "C:\\MiOS\\mios-portal-frameless\\mios-portal-frameless.exe" }'
 
 # Scenarios shared by the positive cases and the mutants: each returns $true when the behaviour holds.
+function Test-MachineWide([string]$Def, [string]$Root) {
+    # install_dir under Program Files: an unelevated run installs nothing and says to run as administrator; an elevated
+    # run installs there and the shortcut starts that one app folder.
+    $inst = Join-Path $Root 'ProgramFiles/MiOS Portal'; $exe = Join-Path $inst 'firefox.exe'
+    $u = Invoke-PortalProbe $Def (Join-Path $Root 'user') -Machine -Elevated $false
+    $uInst = Join-Path $Root 'user/ProgramFiles/MiOS Portal'
+    $refused = ($null -eq $u.error -and $u.warn -match 'run the installer as administrator' -and -not (Test-Path -LiteralPath $uInst) -and
+                -not (Test-Path -LiteralPath (Join-Path $Root 'user/LocalAppData/Programs/MiOS Portal')))
+    $a = Invoke-PortalProbe $Def (Join-Path $Root 'admin') -Machine -Elevated $true
+    $aInst = Join-Path $Root 'admin/ProgramFiles/MiOS Portal'
+    $lnk = Get-Lnk (Join-Path $Root 'admin/AppData/Microsoft/Windows/Start Menu/Programs/MiOS Portal.lnk')
+    $installed = ($null -eq $a.error -and (Get-ExeVersion (Join-Path $aInst 'firefox.exe')) -eq '140.0' -and $lnk.target -eq (Join-Path $aInst 'firefox.exe') -and
+                  -not (Test-Path -LiteralPath (Join-Path $Root 'admin/LocalAppData/Programs/MiOS Portal')))
+    return ($refused -and $installed)
+}
+function Test-MachineDirRule([string]$Def) {
+    # Inside %ProgramFiles% is machine-wide; the folder itself, a look-alike sibling and LocalAppData are not.
+    . ([scriptblock]::Create($Def))
+    $saved = $env:ProgramFiles
+    try {
+        $env:ProgramFiles = Join-Path $scratch 'pf-rule/Program Files'
+        return ((Test-MiosPortalMachineDir -Dir (Join-Path $env:ProgramFiles 'MiOS Portal')) -and
+                -not (Test-MiosPortalMachineDir -Dir ($env:ProgramFiles + ' (Other)/MiOS Portal')) -and
+                -not (Test-MiosPortalMachineDir -Dir (Join-Path $scratch 'pf-rule/LocalAppData/Programs/MiOS Portal')))
+    } finally { $env:ProgramFiles = $saved }
+}
 function Test-PortalHome([string]$Def, [string]$Root) {
     # elevated + Developer Mode: rendered from the built manifest at this host's install folder, then laid out,
     # registered, made the home (-SetHome) and guarded (-InstallGuard) in one register call without -RegisterOnly
@@ -627,6 +656,10 @@ try {
     Assert-Condition 'default browser NOT forced (no UserChoice / Associations write)' (-not @($r.reg.Keys | Where-Object { $_ -match 'UserChoice|Shell\\Associations' }).Count)
     Assert-Condition 'install state recorded' (Test-Path -LiteralPath (Join-Path $p.state 'install-state.json'))
 
+    Write-Host "`n[1b] machine-wide install (Program Files)" -ForegroundColor Yellow
+    Assert-Condition 'install_dir under Program Files: unelevated run refuses, elevated run installs there' (Test-MachineWide $definition (Join-Path $scratch 'machine'))
+    Assert-Condition 'machine-wide means inside a Program Files folder only' (Test-MachineDirRule $definition)
+
     Write-Host "`n[2] re-run, upgrade" -ForegroundColor Yellow
     Assert-Condition 'idempotent re-run: nothing rewritten, logged as already current' (Test-Idempotent $definition (Join-Path $scratch 'idem'))
     $root = Join-Path $scratch 'upgrade'; $p = Get-P $root
@@ -760,6 +793,8 @@ try {
         @{ name = 'portal home never made the home'; find = "'-SetHome', '-InstallGuard')"; repl = "'-InstallGuard')"; test = 'Test-PortalHome' },
         @{ name = 'portal home ignores Developer Mode'; find = 'if (-not (Test-MiosDeveloperMode))'; repl = 'if ($false)'; test = 'Test-PortalHomeRefusals' },
         @{ name = 'portal home registers without a layout'; find = 'if (-not (Test-Path -LiteralPath (Join-Path $homeDir ''AppxManifest.xml'') -PathType Leaf)) {'; repl = 'if ($false) {'; test = 'Test-PortalHomeRefusals' },
+        @{ name = 'machine-wide install ignores elevation'; find = 'if ($machine -and -not (Test-MiosElevated)) {'; repl = 'if ($false) {'; test = 'Test-MachineWide' },
+        @{ name = 'machine-wide prefix without separator'; find = 'StartsWith($pf + $sep,'; repl = 'StartsWith($pf,'; test = 'Test-MachineDirRule' },
         @{ name = 'C# 6 syntax'; cs = $true; find = 'string r = u.AbsoluteUri;'; repl = 'string r = u?.AbsoluteUri;'; test = 'Test-CSharpRules' }
     )
     $csText = [IO.File]::ReadAllText($csSource)
@@ -771,7 +806,7 @@ try {
         $mutated = $base.Replace($m.find, $m.repl)
         $held = if ($m.cs) { & $m.test $mutated $definition }
                 elseif ($m.test -eq 'Test-WslRunner') { & $m.test $mutated @('Ubuntu', 'podman-MiOS-DEV') }
-                elseif ($m.test -in @('Test-WslCommand', 'Test-DefaultsMatchToml', 'Test-OpenTargetRules', 'Test-ArgvRoundTrip', 'Test-DistroResolution')) { & $m.test $mutated }
+                elseif ($m.test -in @('Test-MachineDirRule', 'Test-WslCommand', 'Test-DefaultsMatchToml', 'Test-OpenTargetRules', 'Test-ArgvRoundTrip', 'Test-DistroResolution')) { & $m.test $mutated }
                 elseif ($m.extra) { & $m.test $mutated (Join-Path $scratch "mutant-$i") $m.extra }
                 else { & $m.test $mutated (Join-Path $scratch "mutant-$i") }
         Assert-Condition "mutant '$($m.name)' is caught by $($m.test)" (-not $held)

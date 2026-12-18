@@ -1217,6 +1217,31 @@ function Remove-MiosPortalOwnedDir {
     return $true
 }
 
+function Test-MiosPortalMachineDir {
+    # True when Dir is inside a Program Files folder (%ProgramFiles%, %ProgramW6432%, %ProgramFiles(x86)%): the
+    # machine-wide install every account shares.
+    param([Parameter(Mandatory)][string]$Dir)
+    $sep = [string][IO.Path]::DirectorySeparatorChar
+    $full = [IO.Path]::GetFullPath($Dir).TrimEnd('\', '/')
+    foreach ($v in @('ProgramFiles', 'ProgramW6432', 'ProgramFiles(x86)')) {
+        $pf = [Environment]::GetEnvironmentVariable($v)
+        if (-not $pf) { continue }
+        $pf = [IO.Path]::GetFullPath($pf).TrimEnd('\', '/')
+        if ($full.StartsWith($pf + $sep, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+
+function Reset-MiosPortalAcl {
+    # The machine-wide app folder takes its parent's inherited ACL (icacls /reset), replacing the per-user ACL it
+    # carried from the staging folder. No icacls (not Windows): nothing to reset.
+    param([Parameter(Mandatory)][string]$Dir)
+    $icacls = Get-Command icacls.exe -ErrorAction SilentlyContinue
+    if (-not $icacls) { return }
+    & $icacls.Source $Dir /reset /T /C /Q 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { Log-Warn ("portal_app: icacls /reset on {0} exited {1}; other accounts may not be able to start the Portal" -f $Dir, $LASTEXITCODE) }
+}
+
 function Move-MiosPortalDir {
     # Rename when source and target share a volume; otherwise copy beside the target and rename there,
     # so the target name only ever appears complete.
@@ -1724,6 +1749,13 @@ function Install-MiosPortalApp {
             return
         }
         $exe = Join-Path $target $exeName
+        # Machine-wide (install_dir under Program Files, MiOS [desktop.portal.gecko.windows]): ONE app folder for every
+        # account. Only an elevated run may write it; an unelevated run leaves the installed app as it is.
+        $machine = Test-MiosPortalMachineDir -Dir $target
+        if ($machine -and -not (Test-MiosElevated)) {
+            Log-Warn ("portal_app: {0} is the machine-wide MiOS Portal for every account -- run the installer as administrator to install or update it; the installed app is unchanged" -f $target)
+            return
+        }
         $digest = Get-MiosPortalAppDigest -Manifest $man
         $prev = "$target.mios-previous"
 
@@ -1774,6 +1806,9 @@ function Install-MiosPortalApp {
                 return
             }
             if ($hadPrev) { $null = Remove-MiosPortalOwnedDir -Dir $prev -Marker $marker }
+            # Moved from this user's staging folder, the app keeps that folder's per-user ACL; machine-wide it must
+            # inherit Program Files' (every account reads and runs it, only administrators change it).
+            if ($machine) { Reset-MiosPortalAcl -Dir $target }
             Log-Ok ("portal_app: MiOS Portal app installed in {0} (Firefox {1})" -f $target, $man.firefox_version)
         }
 

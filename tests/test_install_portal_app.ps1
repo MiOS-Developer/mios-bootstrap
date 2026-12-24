@@ -30,6 +30,8 @@
 # Pillow: a stub Python answers `-c "import PIL"` from a flag file and `-m pip install` sets it.
 # WSL distro: Resolve-MiosPortalWslDistro (exact, single contains-match, ambiguous, none) and a stub
 # wsl.exe that writes `wsl -l -q` in UTF-16LE.
+# MiOS tools as Python files (above) and as links to Linux programs (Test-PortedTools): a stub wsl.exe checks the
+# `-d <distro> --exec /usr/bin/...` call and hands it to the stub tools; the real programs are not run here.
 # Mutants: production edits that must each be caught by the matching scenario.
 #
 #   pwsh -NoProfile -File tests/test_install_portal_app.ps1
@@ -54,6 +56,7 @@ if ([IO.Path]::DirectorySeparatorChar -eq '\') { Write-Host '  [!] FAIL: the stu
 $tokens = $null; $parseErrors = $null
 $tree = [Management.Automation.Language.Parser]::ParseFile($target, [ref]$tokens, [ref]$parseErrors)
 $names = @('Get-MiosPortalSetting', 'Expand-MiosPortalPath', 'ConvertTo-MiosPortalWslPath', 'Get-MiosPortalRunners', 'Get-MiosPortalPackerCommand',
+           'Test-MiosPortalPython', 'Test-MiosPortalProgram', 'ConvertTo-MiosPortalRunnerPath', 'Get-MiosPortalToolStart',
            'Invoke-MiosPortalPacker', 'Test-MiosPortalOwned', 'Get-MiosPortalAppDigest', 'Remove-MiosPortalOwnedDir', 'Move-MiosPortalDir',
            'Test-MiosPortalStarts', 'Get-MiosPortalStartMenuDir', 'Get-MiosPortalRegistrySpec', 'Remove-MiosPortalRegistration',
            'Remove-MiosPortalApp', 'Install-MiosPortalApp', 'Install-MiosWindowsTools',
@@ -62,7 +65,8 @@ $names = @('Get-MiosPortalSetting', 'Expand-MiosPortalPath', 'ConvertTo-MiosPort
            'Test-MiosDeveloperMode', 'Install-MiosPortalHome', 'Test-MiosPortalMachineDir', 'Reset-MiosPortalAcl')
 $fns = @($tree.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $n.Name -and $null -eq $n.Parent.Parent.Parent }, $true))
 if ($parseErrors.Count -or $fns.Count -ne $names.Count) { Write-Error "production functions missing or unparsable ($($fns.Count)/$($names.Count))"; exit 1 }
-$definition = ($fns | Where-Object Name -ne 'Install-MiosWindowsTools' | ForEach-Object { $_.Extent.Text }) -join "`n`n"
+# A checkout has CRLF in *.ps1: neither /bin/sh stubs nor the mutants' multi-line anchors take it.
+$definition = (($fns | Where-Object Name -ne 'Install-MiosWindowsTools' | ForEach-Object { $_.Extent.Text }) -join "`n`n").Replace("`r", '')
 
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('portal-app-test-' + $PID)
 $fakeMios = Join-Path $scratch 'MiOS'
@@ -71,7 +75,7 @@ $fakeBin = Join-Path $scratch 'fakebin'
 New-Item -ItemType Directory -Path $fakeBin -Force | Out-Null
 function New-StubExe([string]$Path, [string]$Body) {
     New-Item -ItemType Directory -Path (Split-Path $Path) -Force | Out-Null
-    [IO.File]::WriteAllText($Path, "#!/bin/sh`n" + $Body)
+    [IO.File]::WriteAllText($Path, ("#!/bin/sh`n" + $Body).Replace("`r", ''))
     & chmod +x $Path
 }
 # The stub Windows Python: `-c "import PIL"` succeeds while MIOS_FAKE_PIL_FILE exists; `-m pip ...` creates it when
@@ -97,6 +101,7 @@ $packerRel = 'usr/libexec/mios/mios-portal-winpack'
 New-Item -ItemType Directory -Path (Join-Path $fakeMios 'usr/libexec/mios') -Force | Out-Null
 # The stub packer: the real one's CLI and manifest shape ("windows" block from [desktop.portal.gecko.windows]).
 @'
+#!/usr/bin/env python3
 import hashlib, json, os, stat, sys
 mode = os.environ.get("MIOS_FAKE_PACKER", "ok")
 ver = os.environ.get("MIOS_FAKE_FX_VERSION", "140.0")
@@ -151,6 +156,7 @@ sys.exit(2)
 # the register call itself is mocked in the probe).
 New-Item -ItemType Directory -Path (Join-Path $fakeMios 'usr/libexec/mios/win/xbox'), (Join-Path $fakeMios 'usr/share/mios/windows/portal') -Force | Out-Null
 @'
+#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ["MIOS_FAKE_RENDER_LOG"], "a") as fh: fh.write(" ".join(sys.argv[1:]) + "\n")
 opt = dict(zip(sys.argv[1::2], sys.argv[2::2]))
@@ -160,17 +166,54 @@ with open(opt["--portal-home-config"], "w") as fh: json.dump({"schema": "mios-po
 '# fixture' | Set-Content -LiteralPath (Join-Path $fakeMios 'usr/share/mios/windows/portal/Register-MiOSPortalHome.ps1')
 '// fixture' | Set-Content -LiteralPath (Join-Path $fakeMios 'usr/share/mios/windows/portal/mios-portal-home.cs')
 
+# The same checkout after the port, as Windows holds it: links with nothing behind them ('link'), or without symlink
+# support text files that hold the link's target ('text').
+$ported = @{ link = Join-Path $scratch 'MiOS-link'; text = Join-Path $scratch 'MiOS-text' }
+foreach ($shape in $ported.Keys) {
+    Copy-Item -LiteralPath $fakeMios -Destination $ported[$shape] -Recurse
+    foreach ($t in @(@($packerRel, '../../bin/miosd'), @('usr/libexec/mios/win/xbox/render_spec.py', '../../../../bin/mios-install'))) {
+        $f = Join-Path $ported[$shape] $t[0]
+        Remove-Item -LiteralPath $f
+        if ($shape -eq 'link') { & ln -s $t[1] $f } else { [IO.File]::WriteAllText($f, $t[1]) }
+    }
+}
+# A wsl.exe whose one distro has the two programs. MIOS_FAKE_WSL_OLD names one that does not know its tool yet. C:\...
+# paths cannot exist here, so the probe maps /x to /mnt/x and this maps it back.
+$wslDir = Join-Path $scratch 'wslbin'
+New-StubExe (Join-Path $wslDir 'wsl.exe') (@'
+[ "$*" = "-l -q" ] && { echo podman-MiOS-DEV; exit 0; }
+echo "$*" >> "$MIOS_FAKE_WSL_LOG"
+[ "$1 $2 $3" = "-d podman-MiOS-DEV --exec" ] || exit 90
+shift 3
+if [ "$1" = /usr/bin/env ]; then root=${2#MIOS_ROOT=/mnt}; [ "$root" != "$2" ] || exit 91; shift 2; fi
+case "$1 $3" in
+    /usr/bin/miosd*) tool=mios-portal-winpack real='PACKER';;
+    /usr/bin/mios-install*) tool=render_spec.py real='RENDER';;
+    *) exit 127;;
+esac
+[ "$2" = run ] && [ "${1##*/}" != "$MIOS_FAKE_WSL_OLD" ] || { echo "unknown verb" >&2; exit 2; }
+if [ $# = 2 ]; then echo some-tool; echo $tool; exit 0; fi
+[ "$3" = $tool ] && [ -f "$root/usr/share/mios/windows/portal/mios-portal-home.cs" ] || exit 92
+shift 3
+n=$#
+while [ $n -gt 0 ]; do set -- "$@" "${1#/mnt}"; shift; n=$((n - 1)); done
+exec REALPY "$real" "$@"
+'@).Replace('REALPY', (Get-Command $python -CommandType Application | Select-Object -First 1).Source).Replace(
+    'PACKER', (Join-Path $fakeMios $packerRel)).Replace('RENDER', (Join-Path $fakeMios 'usr/libexec/mios/win/xbox/render_spec.py'))
+
 # One Install-MiosPortalApp run in a fresh or reused fake Windows tree. Registry state is passed
 # in and out so a later run (e.g. enable = false) sees what an earlier run wrote.
 function Invoke-PortalProbe {
     param([string]$Definition, [string]$Root, [hashtable]$Toml = @{}, [string]$Mode = 'ok', [string]$Version = '140.0',
           [hashtable]$Registry = $null, [string]$MiosRoot = $fakeMios, [ValidateSet('present', 'installable', 'missing')][string]$Pil = 'present',
           [ValidateSet('ok', 'fail', 'none')][string]$Csc = 'ok',
-          [switch]$PortalHome, [bool]$DevMode = $true, [bool]$Elevated = $true, [switch]$Machine, [bool]$Layout = $false, [int]$RegisterExit = 0, [string]$Render = 'ok')
+          [switch]$PortalHome, [bool]$DevMode = $true, [bool]$Elevated = $true, [switch]$Machine, [bool]$Layout = $false, [int]$RegisterExit = 0, [string]$Render = 'ok',
+          [switch]$Wsl, [string]$WslOld = '')
     $saved = @{}
     foreach ($n in @('APPDATA', 'LOCALAPPDATA', 'MIOS_FAKE_PACKER', 'MIOS_FAKE_FX_VERSION', 'MIOS_FAKE_PACKER_LOG', 'WINDIR',
                      'MIOS_FAKE_PIL_FILE', 'MIOS_FAKE_PIP', 'MIOS_FAKE_PY_LOG', 'MIOS_FAKE_CSC', 'MIOS_FAKE_CSC_LOG',
-                     'MIOS_FAKE_RENDER_LOG', 'MIOS_FAKE_RENDER', 'MIOS_FAKE_HOME_DIR', 'ProgramFiles', 'ProgramW6432', 'ProgramFiles(x86)', 'MIOS_FAKE_INST')) { $saved[$n] = [Environment]::GetEnvironmentVariable($n, 'Process') }
+                     'MIOS_FAKE_RENDER_LOG', 'MIOS_FAKE_RENDER', 'MIOS_FAKE_HOME_DIR', 'ProgramFiles', 'ProgramW6432', 'ProgramFiles(x86)', 'MIOS_FAKE_INST',
+                     'PATH', 'MIOS_FAKE_WSL_LOG', 'MIOS_FAKE_WSL_OLD')) { $saved[$n] = [Environment]::GetEnvironmentVariable($n, 'Process') }
     if ($null -eq $Registry) { $Registry = @{} }
     $probeState = @{ ok = [Collections.Generic.List[string]]::new(); warn = [Collections.Generic.List[string]]::new(); fail = [Collections.Generic.List[string]]::new(); reg = $Registry }
     try {
@@ -188,6 +231,8 @@ function Invoke-PortalProbe {
         $env:MIOS_FAKE_RENDER_LOG = Join-Path $Root 'render-calls.log'; $env:MIOS_FAKE_RENDER = $Render
         $env:MIOS_FAKE_HOME_DIR = Join-Path $Root 'PortalHome'; $registerLog = Join-Path $Root 'register-calls.log'
         if ($Layout) { New-Item -ItemType Directory -Path $env:MIOS_FAKE_HOME_DIR -Force | Out-Null; [IO.File]::WriteAllText((Join-Path $env:MIOS_FAKE_HOME_DIR 'AppxManifest.xml'), '<Package/>') }
+        $env:MIOS_FAKE_WSL_LOG = Join-Path $Root 'wsl-calls.log'; $env:MIOS_FAKE_WSL_OLD = $WslOld
+        if ($Wsl) { $env:PATH = $wslDir + [IO.Path]::PathSeparator + $env:PATH }
         $MiosRepoDir = $MiosRoot
         $MiosBootstrapShadow = $repoRoot
         function Log-Ok { param([string]$Message) $probeState.ok.Add($Message) }
@@ -200,13 +245,14 @@ function Invoke-PortalProbe {
             if ($Toml.ContainsKey($k)) { return $Toml[$k] }
             switch ($k) {
                 'portal_app|python' { return @($fakePy) }
-                'portal_app|wsl_fallback' { return 'false' }
+                'portal_app|wsl_fallback' { return [bool]$Wsl }
                 'portal_app|start_timeout_s' { return 20 }
                 'portal_app|gaming_home' { return [bool]$PortalHome }
                 default { return $Default }
             }
         }
         . ([scriptblock]::Create($Definition))
+        if ($Wsl) { function ConvertTo-MiosPortalWslPath { param([string]$Path) "/mnt$Path" } }
         # Fake registry (HKCU-relative keys -> @{ name = value }) and shortcut (.lnk = JSON) layers.
         function Get-MiosPortalRegValue { param([string]$Key, [AllowEmptyString()][string]$Name) if ($probeState.reg.ContainsKey($Key)) { $probeState.reg[$Key][$Name] } }
         function Set-MiosPortalRegValue { param([string]$Key, [AllowEmptyString()][string]$Name, [AllowEmptyString()][string]$Value)
@@ -227,6 +273,7 @@ function Invoke-PortalProbe {
             error = $err; ok = ($probeState.ok -join "`n"); warn = ($probeState.warn -join "`n"); fail = ($probeState.fail -join "`n"); reg = $probeState.reg
             calls = (& $read $calls); pycalls = (& $read $env:MIOS_FAKE_PY_LOG); csccalls = (& $read $env:MIOS_FAKE_CSC_LOG)
             rendercalls = @(& $read $env:MIOS_FAKE_RENDER_LOG); registercalls = @(& $read $registerLog)
+            wslcalls = @(& $read $env:MIOS_FAKE_WSL_LOG)
         }
     } finally {
         foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n], 'Process') }
@@ -419,6 +466,44 @@ function Test-WslCommand([string]$Def) {
     (($argv -join '|') -ceq '-d|MiOS-DEV|--|python3|/mnt/c/MiOS/usr/libexec/mios/mios-portal-winpack|build|--out|/mnt/c/Users/op/AppData/Local/MiOS/portal-app/build-1|--root|/mnt/c/MiOS') -and
         ($null -eq $unc) -and ((ConvertTo-MiosPortalWslPath 'M:\') -ceq '/mnt/m')
 }
+function Test-ProgramCommand([string]$Def) {
+    # A ported tool: no shell and no python3, the program by its full path, MIOS_ROOT and every path as /mnt/<drive>.
+    . ([scriptblock]::Create($Def))
+    $runner = [pscustomobject]@{ Kind = 'program'; Exe = 'wsl.exe'; Pre = @('-d', 'MiOS-DEV', '--exec'); Label = 'wsl'; Program = 'miosd' }
+    $argv = @(Get-MiosPortalPackerCommand -Runner $runner -Packer 'M:\usr\libexec\mios\mios-portal-winpack' -Root 'M:\' -Verb 'verify' -Dir 'C:\Users\op\build-1')
+    $unc = Get-MiosPortalPackerCommand -Runner $runner -Packer 'C:\MiOS\packer' -Root '\\srv\share' -Verb 'build' -Dir 'C:\x'
+    (($argv -join '|') -ceq '-d|MiOS-DEV|--exec|/usr/bin/env|MIOS_ROOT=/mnt/m|/usr/bin/miosd|run|mios-portal-winpack|verify|--dir|/mnt/c/Users/op/build-1|--root|/mnt/m') -and ($null -eq $unc)
+}
+function Test-PortedTools([string]$Def, [string]$Root) {
+    # Both shapes of the ported checkout build, verify, install and set up the home inside the distro; no Windows Python
+    # runs and --portal-dir stays the Windows path. A Python checkout never asks the distro for its programs.
+    foreach ($shape in @('link', 'text')) {
+        $top = Join-Path $Root $shape; $p = Get-P $top
+        $r = Invoke-PortalProbe $Def $top -MiosRoot $ported[$shape] -Wsl -PortalHome
+        $lead = "-d podman-MiOS-DEV --exec /usr/bin/env MIOS_ROOT=/mnt$($ported[$shape]) /usr/bin"
+        $script:portedWhy = "$shape $($r.error) $($r.warn) $($r.fail) $($r.wslcalls -join ' || ')"
+        if (-not ($null -eq $r.error -and -not $r.fail -and -not $r.warn -and (Get-ExeVersion $p.exe) -eq '140.0' -and $r.pycalls.Count -eq 0 -and
+            $r.calls.Count -eq 2 -and $r.registercalls.Count -eq 1 -and $r.ok -match 'MiOS Portal home registered' -and $r.wslcalls.Count -eq 5 -and
+            $r.wslcalls[0] -ceq '-d podman-MiOS-DEV --exec /usr/bin/miosd run' -and $r.wslcalls[3] -ceq '-d podman-MiOS-DEV --exec /usr/bin/mios-install run' -and
+            $r.wslcalls[1].StartsWith("$lead/miosd run mios-portal-winpack build --out /mnt") -and $r.wslcalls[2].StartsWith("$lead/miosd run mios-portal-winpack verify --dir /mnt") -and
+            $r.wslcalls[4] -cmatch "^$([regex]::Escape("$lead/mios-install run render_spec.py --portal-home-config /mnt$($p.state)/portal-home.json")) --pack /mnt.+build-[0-9]+-1 --portal-dir $([regex]::Escape($p.inst))$")) { return $false }
+    }
+    $py = Invoke-PortalProbe $Def (Join-Path $Root 'python') -Wsl -PortalHome
+    $script:portedWhy = "python checkout: $($py.error) $($py.warn) $($py.fail) $($py.wslcalls -join ' || ')"
+    return ($null -eq $py.error -and -not $py.warn -and -not $py.fail -and $py.wslcalls.Count -eq 0 -and $py.calls.Count -eq 2 -and $py.rendercalls.Count -eq 1)
+}
+function Test-PortedRefusals([string]$Def, [string]$Root) {
+    # The distro's program is older than the port: it is named and its tool never started. No WSL: nothing is built.
+    $a = Invoke-PortalProbe $Def (Join-Path $Root 'a') -MiosRoot $ported.text -Wsl -PortalHome -WslOld 'miosd'
+    $b = Invoke-PortalProbe $Def (Join-Path $Root 'b') -MiosRoot $ported.text -Wsl -PortalHome -WslOld 'mios-install'
+    $c = Invoke-PortalProbe $Def (Join-Path $Root 'c') -MiosRoot $ported.text
+    $script:portedWhy = "$($a.warn) || $($b.warn) || $($c.warn)"
+    return (-not "$($a.error)$($b.error)$($c.error)" -and
+        $a.warn -match "/usr/bin/miosd in WSL distro 'podman-MiOS-DEV' is missing or too old to have mios-portal-winpack" -and $a.wslcalls.Count -eq 1 -and $a.calls.Count -eq 0 -and
+        $b.warn -match "/usr/bin/mios-install in WSL distro 'podman-MiOS-DEV' is missing or too old to have render_spec.py" -and $b.calls.Count -eq 2 -and
+        (Test-Path -LiteralPath (Get-P (Join-Path $Root 'b')).exe) -and $b.rendercalls.Count -eq 0 -and $b.registercalls.Count -eq 0 -and
+        $c.warn -match 'runs only in WSL' -and $c.pycalls.Count -eq 0 -and $c.calls.Count -eq 0)
+}
 
 function Test-LauncherProgId([string]$Def, [string]$Root) {
     # csc builds the launcher: the ProgID runs it with the one argument Windows passes; StartMenuInternet stays the app.
@@ -601,7 +686,7 @@ function Test-WslRunner([string]$Def, [string[]]$Listed, [string]$Want = 'podman
         function Log-Warn { param([string]$Message) $warns.Add($Message) }
         function Get-MiosTomlValue { param($Section, $Key, $Default) switch ("$Section|$Key") { 'portal_app|python' { @('mios-no-such-python') } 'portal_app|wsl_fallback' { 'true' } default { $Default } } }
         . ([scriptblock]::Create($Def))
-        $runners = @(Get-MiosPortalRunners)
+        $runners = @(Get-MiosPortalRunners -Tool (Join-Path $fakeMios $packerRel) -Program 'miosd')
         $script:wslWarn = $warns -join '; '
         if ($Want) { return ($runners.Count -eq 1 -and (($runners[0].Pre -join '|') -ceq "-d|$Want|--|python3") -and $runners[0].Label -ceq "wsl -d $Want") }
         return ($runners.Count -eq 0 -and $script:wslWarn -match 'WSL fallback skipped')
@@ -702,6 +787,9 @@ try {
 
     Write-Host "`n[6] WSL fallback command line, call site" -ForegroundColor Yellow
     Assert-Condition 'WSL runner: wsl -d <dev_distro> -- python3 with /mnt/<drive> paths; UNC refused' (Test-WslCommand $definition)
+    Assert-Condition 'ported tool: wsl -d <dev_distro> --exec env MIOS_ROOT=... /usr/bin/miosd run; UNC refused' (Test-ProgramCommand $definition)
+    Assert-Condition 'ported tools (dangling links, link text files): app and home built in the distro; Python checkout unchanged' (Test-PortedTools $definition (Join-Path $scratch 'ported')) $script:portedWhy
+    Assert-Condition 'ported tools: an older program in the distro is named and not started; no WSL: nothing built' (Test-PortedRefusals $definition (Join-Path $scratch 'ported-neg')) $script:portedWhy
     # The call site: Install-MiosWindowsTools runs Install-MiosPortalApp (guarded, so a Portal failure cannot stop the
     # host setup) and still runs the Zen AI setup. Its runtime path runs in tests/test_install_host_tools.ps1.
     $site = ($fns | Where-Object Name -eq 'Install-MiosWindowsTools')
@@ -756,7 +844,9 @@ try {
         @{ name = 'no-record disable forgets the registry'; find = 'owned_keys = @($smi, $cls); shared = $shared }'; repl = 'owned_keys = @(); shared = @() }'; test = 'Test-DisableNoRecordRegistry' },
         @{ name = 'start probe ignores the MiOS identity'; find = 'if ($Expect -and "$($out.Result)" -notlike "*$Expect*")'; repl = 'if ($false)'; test = 'Test-IdentityProbeRollsBack' },
         @{ name = 'start probe without -app'; find = "`$probePre = @('-app', (Expand-MiosPortalPath"; repl = "`$null = @('-app', (Expand-MiosPortalPath"; test = 'Test-IdentityProbeRollsBack' },
-        @{ name = 'WSL paths not mapped'; find = "if (`$Runner.Kind -eq 'wsl') { ConvertTo-MiosPortalWslPath"; repl = "if (`$false) { ConvertTo-MiosPortalWslPath"; test = 'Test-WslCommand' },
+        @{ name = 'WSL paths not mapped'; find = "if (`$Runner.Kind -ne 'python') { return (ConvertTo-MiosPortalWslPath"; repl = "if (`$false) { return (ConvertTo-MiosPortalWslPath"; test = 'Test-WslCommand' },
+        @{ name = 'ported tool taken for Python'; find = '$isPython = Test-MiosPortalPython -Path $Tool'; repl = '$isPython = $true'; test = 'Test-PortedTools' },
+        @{ name = 'older program in the distro not detected'; find = '} elseif (Test-MiosPortalProgram -Wsl "$($wsl.Source)" -Distro $distro -Program $Program -Tool $name) {'; repl = '} elseif ($true) {'; test = 'Test-PortedRefusals' },
         @{ name = 'ProgID ignores the launcher'; find = 'Value = $(if ($Launcher) {'; repl = 'Value = $(if ($false) {'; test = 'Test-LauncherProgId' },
         @{ name = 'no -osint fallback without csc'; find = "else { '`"{0}`" -osint -url `"%1`"' -f `$Exe }"; repl = "else { '`"{0}`" `"%1`"' -f `$Exe }"; test = 'Test-CscMissingFallback' },
         @{ name = 'csc exit code ignored'; find = 'if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tmp -PathType Leaf)) {'; repl = 'if (-not (Test-Path -LiteralPath $tmp -PathType Leaf)) {'; test = 'Test-CscMissingFallback'; extra = 'fail' },

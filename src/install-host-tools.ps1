@@ -1024,7 +1024,8 @@ function Install-MiosZenChrome {
 
 # ------------------------------------------------------------------------------------------------
 # The Windows MiOS Portal App: the REAL MiOS Portal (Gecko + the rendered src/mios-portal tree), not
-# Zen. MiOS's usr/libexec/mios/mios-portal-winpack (stdlib Python, in the MiOS checkout) builds the
+# Zen. MiOS's usr/libexec/mios/mios-portal-winpack (in the MiOS checkout: a Python file, or a link to
+# the Linux program miosd, which then runs in the MiOS-DEV distro) builds the
 # app folder from the latest Firefox Windows release and the SSOT-rendered tree and writes
 # <out>\manifest.json, whose "windows" block carries MiOS [desktop.portal.gecko.windows]
 # (install_dir, profile_dir, shortcut_name, app_user_model_id, arguments, icon, taskbar_ids). The
@@ -1063,13 +1064,31 @@ function ConvertTo-MiosPortalWslPath {
     return $p
 }
 
+function Test-MiosPortalPython {
+    # $true while a tool in the MiOS checkout is a Python file. A ported one is a link to a Linux program, which on
+    # Windows has nothing behind it, or is a text file holding the link's target (git without symlink support).
+    param([Parameter(Mandatory)][string]$Path)
+    try { return ("$(Get-Content -LiteralPath $Path -TotalCount 1 -ErrorAction Stop)" -match '^#!.*python') } catch { return $false }
+}
+
+function Test-MiosPortalProgram {
+    # The distro's /usr/bin/<program> has the tool: `<program> run` lists its tools. An older one refuses `run` or lacks it.
+    param([Parameter(Mandatory)][string]$Wsl, [Parameter(Mandatory)][string]$Distro, [Parameter(Mandatory)][string]$Program, [Parameter(Mandatory)][string]$Tool)
+    $ErrorActionPreference = 'Continue'
+    try { return (@(& $Wsl -d $Distro --exec "/usr/bin/$Program" run 2>$null | ForEach-Object { "$_".Trim() }) -ccontains $Tool) } catch { return $false }
+}
+
 function Get-MiosPortalRunners {
-    # How the packer can run: the first Windows Python of [portal_app].python (the Microsoft Store
-    # alias stub under WindowsApps is not a Python), then -- [portal_app].wsl_fallback -- python3 inside
-    # the MiOS-DEV distro ([bootstrap].dev_distro, resolved against `wsl -l -q` by
-    # Resolve-MiosPortalWslDistro). Each is tried in order until one builds and verifies.
+    # How a tool of the MiOS checkout can run. A Python file: the first Windows Python of [portal_app].python
+    # (the Microsoft Store alias stub under WindowsApps is not a Python), then -- [portal_app].wsl_fallback --
+    # python3 inside the MiOS-DEV distro ([bootstrap].dev_distro, resolved against `wsl -l -q` by
+    # Resolve-MiosPortalWslDistro). A ported tool: only that distro, where Program has it built in.
+    # Each is tried in order until one builds and verifies.
+    param([Parameter(Mandatory)][string]$Tool, [Parameter(Mandatory)][string]$Program)
     $runners = @()
+    $isPython = Test-MiosPortalPython -Path $Tool
     foreach ($c in @(Get-MiosPortalSetting -Key 'python' -Default @('py -3', 'python', 'python3'))) {
+        if (-not $isPython) { break }
         $parts = @("$c".Trim() -split '\s+' | Where-Object { $_ })
         if (-not $parts.Count) { continue }
         $cmd = Get-Command $parts[0] -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -1085,8 +1104,16 @@ function Get-MiosPortalRunners {
             $res = Resolve-MiosPortalWslDistro -Wanted $want -Listed @(Get-MiosPortalWslDistros -Wsl "$($wsl.Source)")
             if ($res.Name) {
                 $distro = $res.Name
-                $py = "$(Get-MiosPortalSetting -Key 'wsl_python' -Default 'python3')"
-                $runners += [pscustomobject]@{ Kind = 'wsl'; Exe = "$($wsl.Source)"; Pre = @('-d', $distro, '--', $py); Label = "wsl -d $distro" }
+                $name = Split-Path $Tool -Leaf
+                if ($isPython) {
+                    $py = "$(Get-MiosPortalSetting -Key 'wsl_python' -Default 'python3')"
+                    $runners += [pscustomobject]@{ Kind = 'wsl'; Exe = "$($wsl.Source)"; Pre = @('-d', $distro, '--', $py); Label = "wsl -d $distro" }
+                } elseif (Test-MiosPortalProgram -Wsl "$($wsl.Source)" -Distro $distro -Program $Program -Tool $name) {
+                    # --exec: no shell in between that would eat the backslashes of a Windows path.
+                    $runners += [pscustomobject]@{ Kind = 'program'; Exe = "$($wsl.Source)"; Pre = @('-d', $distro, '--exec'); Label = "wsl -d $distro"; Program = $Program }
+                } else {
+                    Log-Warn ("portal_app: /usr/bin/{0} in WSL distro '{1}' is missing or too old to have {2} -- update MiOS in that distro, then re-run the installer" -f $Program, $distro, $name)
+                }
             } else {
                 Log-Warn ("portal_app: WSL fallback skipped -- {0}" -f $res.Message)
             }
@@ -1127,7 +1154,7 @@ function Resolve-MiosPortalWslDistro {
 }
 
 function Invoke-MiosPortalPython {
-    # <python> <arguments> for a Windows Python runner; output goes to the log. Returns the exit code (-1: could not run).
+    # <arguments> through a runner (Python, or a program in WSL); output goes to the log. Returns the exit code (-1: could not run).
     param([Parameter(Mandatory)]$Runner, [Parameter(Mandatory)][string[]]$Arguments)
     $ErrorActionPreference = 'Continue'
     $global:LASTEXITCODE = 0
@@ -1160,15 +1187,32 @@ function Confirm-MiosPortalPillow {
     return $false
 }
 
+function ConvertTo-MiosPortalRunnerPath {
+    # A Windows path as the runner opens it: /mnt/<drive>/... inside WSL.
+    param([Parameter(Mandatory)]$Runner, [string]$Path)
+    if ($Runner.Kind -ne 'python') { return (ConvertTo-MiosPortalWslPath $Path) }
+    return $Path
+}
+
+function Get-MiosPortalToolStart {
+    # What starts a tool, after the runner's own arguments: the Python file, or the program that has it built in with
+    # MIOS_ROOT = the checkout. $null for a path WSL cannot reach.
+    param([Parameter(Mandatory)]$Runner, [Parameter(Mandatory)][string]$Tool, [Parameter(Mandatory)][string]$Root)
+    if ($Runner.Kind -ne 'program') { return (ConvertTo-MiosPortalRunnerPath $Runner $Tool) }
+    $rt = ConvertTo-MiosPortalRunnerPath $Runner $Root
+    if (-not $rt) { return $null }
+    return @('/usr/bin/env', "MIOS_ROOT=$rt", "/usr/bin/$($Runner.Program)", 'run', (Split-Path ($Tool -replace '\\', '/') -Leaf))
+}
+
 function Get-MiosPortalPackerCommand {
     # The argument vector for one packer call. Paths are Windows paths; a WSL runner gets /mnt/<drive> paths.
     param([Parameter(Mandatory)]$Runner, [Parameter(Mandatory)][string]$Packer, [Parameter(Mandatory)][string]$Root,
           [Parameter(Mandatory)][ValidateSet('build', 'verify')][string]$Verb, [Parameter(Mandatory)][string]$Dir)
-    $map = { param($p) if ($Runner.Kind -eq 'wsl') { ConvertTo-MiosPortalWslPath $p } else { $p } }
-    $pk = & $map $Packer; $rt = & $map $Root; $d = & $map $Dir
+    $pk = @(Get-MiosPortalToolStart -Runner $Runner -Tool $Packer -Root $Root)
+    $rt = ConvertTo-MiosPortalRunnerPath $Runner $Root; $d = ConvertTo-MiosPortalRunnerPath $Runner $Dir
     if (-not $pk -or -not $rt -or -not $d) { return $null }
     $flag = if ($Verb -eq 'build') { '--out' } else { '--dir' }
-    return @($Runner.Pre) + @($pk, $Verb, $flag, $d, '--root', $rt)
+    return @($Runner.Pre) + $pk + @($Verb, $flag, $d, '--root', $rt)
 }
 
 function Invoke-MiosPortalPacker {
@@ -1654,7 +1698,7 @@ function Install-MiosPortalHome {
     # the gaming home (-SetHome: HKCU, and HKLM when elevated) and registers the \MiOS\ guard tasks (-InstallGuard) that
     # write it again at every logon and startup. [portal_app].gaming_home = false skips it. Developer Mode is required
     # (the gamingHome capability has only a development-catalog SCCD); it is never switched on here.
-    param([string]$StateRoot, [string]$Built, [string]$PortalDir, [string]$Root, [object[]]$Runners)
+    param([string]$StateRoot, [string]$Built, [string]$PortalDir, [string]$Root)
     if (-not (Get-MiosPortalSetting -Key 'gaming_home' -Default $true)) { Log-Ok 'portal_app: gaming_home = false -- the MiOS Portal home is not set up'; return }
     $sep = [string][IO.Path]::DirectorySeparatorChar
     $renderer = Join-Path $Root ("usr/libexec/mios/win/xbox/render_spec.py" -replace '/', $sep)
@@ -1666,12 +1710,15 @@ function Install-MiosPortalHome {
     if (-not (Test-MiosDeveloperMode)) { Log-Warn 'portal_app: Developer Mode is off -- the MiOS Portal home needs it (Settings > System > For developers); not set up'; return }
     $config = Join-Path $StateRoot 'portal-home.json'
     $rendered = $false
-    foreach ($r in @($Runners | Where-Object { $_.Kind -eq 'python' })) {
-        $rc = Invoke-MiosPortalPython -Runner $r -Arguments @($renderer, '--portal-home-config', $config, '--pack', $Built, '--portal-dir', $PortalDir)
+    foreach ($r in @(Get-MiosPortalRunners -Tool $renderer -Program 'mios-install' | Where-Object { $_.Kind -ne 'wsl' })) {
+        # --portal-dir is text for the config, not a path the renderer opens: it stays a Windows path in WSL too.
+        $cmd = @(Get-MiosPortalToolStart -Runner $r -Tool $renderer -Root $Root) +
+               @('--portal-home-config', (ConvertTo-MiosPortalRunnerPath $r $config), '--pack', (ConvertTo-MiosPortalRunnerPath $r $Built), '--portal-dir', $PortalDir)
+        $rc = if ($cmd -contains $null) { -1 } else { Invoke-MiosPortalPython -Runner $r -Arguments $cmd }
         if ($rc -eq 0 -and (Test-Path -LiteralPath $config -PathType Leaf)) { $rendered = $true; break }
         Log-Warn ("portal_app: render_spec.py --portal-home-config failed via {0} (exit {1})" -f $r.Label, $rc)
     }
-    if (-not $rendered) { Log-Warn 'portal_app: no Windows Python rendered portal-home.json -- the MiOS Portal home is not set up'; return }
+    if (-not $rendered) { Log-Warn 'portal_app: portal-home.json was not rendered (a Python render_spec.py needs a Windows Python, a ported one the MiOS-DEV distro) -- the MiOS Portal home is not set up'; return }
     $elevated = Test-MiosElevated
     $homeDir = "$((Get-Content -LiteralPath $config -Raw | ConvertFrom-Json).home_dir)"
     $argv = @('-ConfigPath', $config, '-PortalDir', $PortalDir, '-LauncherSource', $launcher, '-SetHome', '-InstallGuard')
@@ -1703,9 +1750,9 @@ function Install-MiosPortalApp {
         Log-Warn ("portal_app: the MiOS packer ({0}) is not in the MiOS checkout ({1}) -- MiOS Portal app not built this run" -f $rel, $root)
         return
     }
-    $runners = @(Get-MiosPortalRunners)
+    $runners = @(Get-MiosPortalRunners -Tool $packer -Program 'miosd')
     if (-not $runners.Count) {
-        Log-Warn "portal_app: no Python ([portal_app].python) and no WSL fallback -- MiOS Portal app not built this run"
+        Log-Warn "portal_app: no Python ([portal_app].python) and no WSL fallback can run the MiOS packer (one that is not a Python file runs only in WSL) -- MiOS Portal app not built this run"
         return
     }
     New-Item -ItemType Directory -Path $stateRoot -Force -ErrorAction Stop | Out-Null
@@ -1869,7 +1916,7 @@ function Install-MiosPortalApp {
         }
         [IO.File]::WriteAllText($statePath, ([pscustomobject]$state | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
         # 5. Xbox mode (the full screen experience) boots into the Portal: MiOS's portal home package, as on MiOS-Xbox images.
-        try { Install-MiosPortalHome -StateRoot $stateRoot -Built $built -PortalDir $target -Root $root -Runners $runners }
+        try { Install-MiosPortalHome -StateRoot $stateRoot -Built $built -PortalDir $target -Root $root }
         catch { Log-Fail ("portal_app: MiOS Portal home setup failed: {0}" -f $_.Exception.Message) }
     } finally {
         if (Test-Path -LiteralPath $built) { Remove-Item -LiteralPath $built -Recurse -Force -ErrorAction SilentlyContinue }

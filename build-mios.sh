@@ -3,6 +3,23 @@
 # AI-related: installation/mios-install.sh, installation/mios-common.sh
 set -euo pipefail
 
+if [[ ! -f "${BASH_SOURCE[0]:-}" ]]; then
+    # Started from a download, with no checkout around it: use the one install.sh uses.
+    repo="${MIOS_BOOTSTRAP_REPO:-${MIOS_URLS_BOOTSTRAP_REPO:-${MIOS_BOOTSTRAP_REPO_URL:-https://github.com/mios-dev/mios-bootstrap.git}}}"
+    root="${MIOS_BOOTSTRAP_ROOT:-${HOME:?}/mios-bootstrap}"
+    if [[ -d "$repo" ]]; then
+        root="$repo"
+    elif [[ ! -e "$root" ]]; then
+        git clone --depth 1 -- "$repo" "$root"
+    elif [[ "$(git -C "$root" config --get remote.origin.url)" != "$repo" ]]; then
+        echo "[mios] Error: $root is a checkout of another repository than $repo" >&2
+        exit 1
+    elif ! git -C "$root" pull -q --ff-only; then
+        echo "[mios] WARNING: could not update $root; continuing with the installer it holds" >&2
+    fi
+    exec bash "$root/build-mios.sh" "$@"
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_SH="${SCRIPT_DIR}/installation/mios-install.sh"
 

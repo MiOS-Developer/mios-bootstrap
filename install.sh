@@ -25,6 +25,8 @@ else
         elif [[ "$(git -C "$repo_root" config --get remote.origin.url)" != "$repo" ]]; then
             echo "Existing bootstrap checkout does not match the selected repository: $repo_root" >&2
             exit 1
+        elif ! git -C "$repo_root" pull -q --ff-only; then
+            echo "WARNING: could not update $repo_root; continuing with the installer it holds" >&2
         fi
         repo_root="$(cd -P -- "$repo_root" && pwd -P)"
     fi

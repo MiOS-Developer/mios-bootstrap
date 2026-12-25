@@ -16,6 +16,12 @@
 !build-mios.sh
 !build-mios.ps1
 !Get-MiOS.ps1
+# The settings reader both entry scripts load (mirrored from mios.git [bootstrap.sync]).
+!automation/
+/automation/*
+!automation/lib/
+/automation/lib/*
+!automation/lib/MiOS.Toml.psm1
 # C# source for mios-launch.exe lives outside the .ps1 heredoc so AMSI
 # doesn't see [DllImport] declarations as part of the PowerShell script
 # content (build-mios.ps1 was AMSI-

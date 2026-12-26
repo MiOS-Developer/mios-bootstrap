@@ -2,50 +2,36 @@
 
 This guide contains the detailed bootstrap steps, self-development workflows, build phases, setup commands, and file layouts for the `mios-bootstrap` installation layer.
 
-## 1. Day-0 — Windows entry (thin shell only)
+## 1. Day-0 — Windows entry
 
-The Windows entry point is **strictly an entry point** — it provisions and hands off; it does NOT build. The build runs inside MiOS-DEV.
+The Windows-side entry point prepares the host and hands off to the MiOS build environment. The OCI build itself belongs to the MiOS-DEV Linux pipeline.
 
-```text
-powershell -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/mios-dev/mios-bootstrap/main/Get-MiOS.ps1 | iex"
-```
+~~~powershell
+powershell -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/MiOS-Developer/mios-bootstrap/main/Get-MiOS.ps1 | iex"
+~~~
 
-The contract is **one paste, one shot, no follow-up step required.**
+The current [Get-MiOS.ps1](https://github.com/MiOS-Developer/mios-bootstrap/blob/main/Get-MiOS.ps1) entry point refreshes its source on a web launch and runs the fetched script in a child PowerShell process so exit codes do not terminate the operator's terminal. It:
 
-`Get-MiOS.ps1` does *all* of the following before handing off:
+1. Checks the host environment, Git and Podman prerequisites.
+2. Keeps operator setup and MiOS-DEV in the original user token, requesting UAC elevation for fixed machine-preparation operations.
+3. Refreshes a clean bootstrap checkout without deleting an existing checkout or overriding local modifications.
+4. Preserves persistent installation state and existing WSL distributions; a normal bootstrap is not a full reset.
+5. Prepares the Windows integration and MiOS-DEV environment according to the applicable configuration.
+6. Hands the selected mode to the canonical bootstrap and build entry point.
 
-1. **Self-cache-busts** at the top — Fastly's 5-min TTL on `raw.githubusercontent.com` is invisible; every paste pulls fresh.
-2. **Full reset** — reaps prior MiOS state: temp clones, persistent clones, WSL distros (`MiOS`, `MiOS-DEV`, `podman-MiOS-DEV`, `MiOS-BUILDER`), podman machines, Hyper-V `MiOS-*` VMs, install dirs (`M:\MiOS`, `C:\MiOS`, `%PROGRAMDATA%\MiOS`), Start Menu shortcuts, uninstall registry key. **No partial state, no carry-over.**
-3. **Force-clones to TEMP** — first stage runs from `$env:TEMP\mios-bootstrap-<rand>`. (Carve-out: when *already inside* MiOS-DEV, the live `/` is the working tree.)
-4. **Two-pass self-elevation** — Pass 1 (user) installs Windows Terminal + MiOS scheme, Geist Mono Nerd Font, oh-my-posh, fastfetch, MiOS native-app shortcut. Pass 2 (admin) provisions disk + machines.
-5. **Provisions `M:\` at exactly 256 GB NTFS** (label `MIOS-DEV`). `shrink_mb = 262656` (256 GiB + 512 MB buffer) so Windows Explorer shows `M:\` as 256 GB. Junctions all candidate podman-machine storage paths (`%LOCALAPPDATA%\containers\podman\machine`, `%USERPROFILE%\.local\share\containers\podman\machine`, `%PROGRAMDATA%\containers\podman\machine`) onto `M:\podman\machine\*` **before** any `podman` command runs.
-6. **Clones to `M:\`** — `git clone` of `mios.git` and `mios-bootstrap.git` to `M:\MiOS\repo\{mios,mios-bootstrap}`.
-7. **Provisions Podman Desktop + the `MiOS-DEV` podman machine** with full parity: `podman-MiOS-DEV ≡ MiOS`. Achieved by `bootc switch localhost/mios:latest` + reboot at the end of `mios-build-driver`. Every layered RPM, every Quadlet container image (including the local inference lanes), every Flatpak, every served model baked into `mios-llm-light`, every systemd unit enabled. **No partial overlays.**
-8. **Stops at MiOS-DEV-ready** — prints hint banner, returns. The build is **operator-triggered** by typing `mios build` in the WT MiOS profile.
+With no explicit stage switch, the entry resolves `[bootstrap].windows_install_mode` in the layered configuration (the source fallback is `full`). On a local checkout, choose an explicit stage if required:
 
-### After `mios build`: SSH handoff into MiOS-DEV
+~~~powershell
+git clone https://github.com/MiOS-Developer/mios-bootstrap.git
+Set-Location mios-bootstrap
+.\Get-MiOS.ps1 -BootstrapOnly
+~~~
 
-Operator types `mios build` in the WT MiOS profile. From that point forward, **everything heavy runs inside MiOS-DEV via SSH** — this is the boundary where the user-facing installer hands the system over to the in-image build pipeline:
+The alternatives are `-FullBuild` for bootstrap plus build and deployment, or `-BuildOnly` for an existing provisioned MiOS-DEV environment. These switches are mutually exclusive. Review the selected disk and host preparation settings before authorizing changes; do not treat installation as a blanket permission to erase or recreate existing state.
 
-* MiOS-DEV does its own local fetch + overlay + installations
-* MiOS-DEV brings itself inline with the expected MiOS OCI image(s)
-* The operator is prompted (inside MiOS-DEV) to confirm SSOT TOML selections — those selections are edited in the HTML configurator in a **local browser** (Epiphany on MiOS-DEV, rendered to Windows via WSLg + wayland/mutter window portal)
-* Selections overlay onto MiOS-DEV's filesystem
-* The full build pipeline kicks off, producing every image type and format MiOS targets.
+### MiOS-DEV handoff
 
-The Windows-side bootstrap has NO business cloning the repos to a final location, prompting for identity, or running phases 4–8 on its own — those move into MiOS-DEV via the SSH handoff.
-
-### The build dashboard
-
-The dashboard renders in the **Windows-Terminal MiOS-DEV SSH window** (running locally on the podman-MiOS-DEV machine, displayed in the Windows terminal — *not* a streamed proxy). It combines the unified installation status output with `mios dash`:
-
-* MiOS banner / header ASCII art
-* fastfetch stats
-* MiOS MOTD stats
-
-`mios.bat` is an equivalent shortcut: `WinKey+R` → `mios.bat` invokes the same `irm | iex` one-liner with cache-bust appended (`?cb=<unix-time>`) and self-elevates via `cmd`'s `net session` probe. The `irm | iex` shape is the contract; the `.bat` is one wrapper.
-
-**Terminal dimensions:** every spawned window opens at exactly 80 cols × 40 rows (`wt.exe --size 80,40`, `[Console]::SetWindowSize(80,40)`, `stty cols 80 rows 40`).
+The Windows launcher and terminal integration provide the operator entry surface. The Linux environment resolves the system configuration, source overlay and package/build operations. A provisioned MiOS-DEV shell exposes the appropriate MiOS commands for build, configuration and maintenance. Existing virtual machines, worktrees and operator changes must be preserved.
 
 ---
 
@@ -73,7 +59,7 @@ Once Day-0 has produced a booted MiOS host, the system can rebuild itself. This 
 
 ```bash
 # Linux entry
-sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/mios-dev/mios-bootstrap/main/build-mios.sh)"
+sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/MiOS-Developer/mios-bootstrap/main/install.sh)"
 ```
 
 Each interactive prompt auto-accepts the resolved-from-`mios.toml` default after **90 seconds** idle. Override with `MIOS_PROMPT_TIMEOUT=` (seconds; `0` waits forever, `1` is the fastest unattended setting).
@@ -127,7 +113,7 @@ The 11-phase pipeline in `mios.git` (`mios-pipeline.{sh,ps1}`) is the finer-grai
 
 ```powershell
 # Windows — canonical irm|iex from Win+R
-powershell -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/mios-dev/mios-bootstrap/main/Get-MiOS.ps1 | iex"
+powershell -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/MiOS-Developer/mios-bootstrap/main/Get-MiOS.ps1 | iex"
 ```
 
 ```powershell
@@ -142,7 +128,7 @@ mios help      # verb list
 
 ```bash
 # Linux — canonical curl|bash
-sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/mios-dev/mios-bootstrap/main/build-mios.sh)"
+sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/MiOS-Developer/mios-bootstrap/main/install.sh)"
 ```
 
 ---
@@ -154,7 +140,7 @@ sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/mios-dev/mios-boots
 | `Get-MiOS.ps1` | Canonical Windows entry — `irm \| iex` target. |
 | `install.{sh,ps1}` | Phase-0..4 orchestrator. |
 | `bootstrap.{sh,ps1}` | Lower-level bootstrap primitives. |
-| `build-mios.{sh,ps1}` | Linux build entry (also a redirector for `install.sh`). |
+| `build-mios.{sh,ps1}` | Checkout-relative compatibility entry; use `install.sh` for fetched shell installation. |
 | `seed-merge.{sh,ps1}` | Total Root Merge primitive (Phase-1). |
 | `etc/mios/profile.toml` | Host-layer profile overlay (TOML). |
 | `etc/skel/.config/mios/{profile.toml,system-prompt.md}` | Per-user templates seeded into every uid≥1000 home. |

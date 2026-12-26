@@ -16,6 +16,22 @@ MiOS Bootstrap prepares systems for MiOS, a rebuildable Fedora-based workstation
 
 The MiOS system image, desktop, services and runtime configuration are owned by the [MiOS system repository](https://github.com/MiOS-Developer/MiOS). This repository provides the entry point and operator-facing configuration.
 
+## Get started
+
+**Windows (Run dialog or PowerShell)**
+
+```powershell
+powershell -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/MiOS-Developer/mios-bootstrap/main/Get-MiOS.ps1 | iex"
+```
+
+**Fedora Linux**
+
+```bash
+sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/MiOS-Developer/mios-bootstrap/main/install.sh)"
+```
+
+These commands start system provisioning. Review the entry scripts ([Windows](Get-MiOS.ps1) / [Linux](install.sh)) and installation requirements first.
+
 ## Resources
 
 - [Installation guide](usr/share/doc/mios-bootstrap/guides/bootstrap_install.md)

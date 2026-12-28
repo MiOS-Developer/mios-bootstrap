@@ -203,7 +203,7 @@ fi
 # loading), so a bounded retry confirms the lane without waiting on GGUF warm-up.
 hdr "AI plane"
 _ai_light="${MIOS_AI_LIGHT_URL:-http://127.0.0.1:${MIOS_PORT_LLM_LIGHT:-8450}/v1/models}"
-_ai_pipe="${MIOS_AI_PIPE_URL:-http://127.0.0.1:${MIOS_PORT_AGENT_PIPE:-8640}/health}"
+_ai_pipe="${MIOS_AI_PIPE_URL:-http://127.0.0.1:${MIOS_PORT_AGENT_PIPE:-8700}/health}"
 if ! command -v curl >/dev/null 2>&1; then
     warn "curl not present -- skipping AI-plane reachability check"
 else
@@ -219,9 +219,9 @@ else
     fi
     # agent-pipe front door (P1: depends on hermes + llm-light warming; warns).
     if curl -fsS --max-time 8 "$_ai_pipe" >/dev/null 2>&1; then
-        ok "agent-pipe front door responding (:${MIOS_PORT_AGENT_PIPE:-8640})"
+        ok "agent-pipe front door responding (:${MIOS_PORT_AGENT_PIPE:-8700})"
     else
-        warn "agent-pipe front door not yet responding (:${MIOS_PORT_AGENT_PIPE:-8640})" "may still be warming -- re-run 'mios smoke'"
+        warn "agent-pipe front door not yet responding (:${MIOS_PORT_AGENT_PIPE:-8700})" "may still be warming -- re-run 'mios smoke'"
     fi
 fi
 

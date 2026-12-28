@@ -550,8 +550,21 @@ require_root() {
     fi
 }
 
+is_bootc_booted() {
+    command -v bootc >/dev/null 2>&1 || return 1
+    local status_json
+    status_json="$(bootc status --format=json 2>/dev/null)" || return 1
+    if command -v python3 >/dev/null 2>&1; then
+        printf '%s' "$status_json" | python3 -c \
+            'import json, sys; d = json.load(sys.stdin); b = (d.get("status") or {}).get("booted"); sys.exit(0 if isinstance(b, dict) and bool(b) else 1)' \
+            2>/dev/null
+    else
+        printf '%s' "$status_json" | tr -d '[:space:]' | grep -Eq '"booted":\{[^}]'
+    fi
+}
+
 detect_host_kind() {
-    if command -v bootc >/dev/null 2>&1 && bootc status --format=json 2>/dev/null | grep -q '"booted"'; then
+    if is_bootc_booted; then
         echo "bootc"
     else
         mios_os_release_kind /etc/os-release

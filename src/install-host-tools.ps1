@@ -23,7 +23,7 @@
 #
 # Reads SSOT [packages.windows] from mios.toml: pkgs (string array),
 # bin_map (pipe-separated "pkg-id|bin" strings), verify_probes (string
-# array). Vendor defaults baked here as final fallback.
+# array). The bootstrap checkout supplies these defaults.
 
 function Install-MiosWindowsTools {
     # Install [packages.windows] CLI tools via winget BEFORE branding
@@ -44,59 +44,43 @@ function Install-MiosWindowsTools {
 
     Set-Step "Installing [packages.windows] CLI tools (direct-download primary; winget optional)..."
 
-    # Resolve [packages.windows].pkgs from mios.toml. Layered overlay:
-    # operator host override > vendor on M:\ > bootstrap shadow.
-    $rx        = '(?ms)^\[packages\.windows\]\s*$.*?^\s*pkgs\s*=\s*\[(?<list>.*?)\]\s*$'
-    $pkgs      = @()
-    $sourceOk  = ''
-    $candidates = @('M:\etc\mios\mios.toml', 'M:\usr\share\mios\mios.toml', (Join-Path $MiosBootstrapShadow 'mios.toml'))
+    # The installer owns the catalog. Ignore obsolete image copies even when
+    # upgrading a machine that still has one under usr\share\mios.
+    $catalog = Join-Path $MiosBootstrapShadow 'mios.toml'
+    $candidates = @('M:\etc\mios\mios.toml', $catalog)
+    $arrays = @{}
+    $catalogLayers = @()
+    $sourceOk = ''
     foreach ($cand in $candidates) {
-        if (-not (Test-Path -LiteralPath $cand)) { continue }
-        try {
-            $tomlText = [IO.File]::ReadAllText($cand, (New-Object System.Text.UTF8Encoding($false)))
-        } catch { continue }
-        $m = [regex]::Match($tomlText, $rx)
-        if (-not $m.Success) { continue }
-        $stripped = ($m.Groups['list'].Value -split "`n" |
-                     ForEach-Object { ($_ -replace '#.*$', '').Trim() }) -join ' '
-        $tryPkgs = @(
-            $stripped -split ',' |
-            ForEach-Object {
-                $s = $_.Trim().Trim('"', "'", ' ', "`t", "`r", "`n")
-                if ($s) { $s }
+        if (-not (Test-Path -LiteralPath $cand -PathType Leaf)) { continue }
+        $tomlText = [IO.File]::ReadAllText($cand, [Text.Encoding]::UTF8)
+        $section = [regex]::Match($tomlText, '(?ms)^\[packages\.windows\][ \t]*\r?\n(?<body>.*?)(?=^\[|\z)')
+        if (-not $section.Success) { continue }
+        $catalogLayers += $tomlText
+        # Each field falls through separately when a host overrides only pkgs.
+        foreach ($key in @('pkgs', 'bin_map', 'verify_probes')) {
+            if ($arrays.ContainsKey($key)) { continue }
+            $list = [regex]::Match($section.Groups['body'].Value, "(?ms)^[ \t]*$key\s*=\s*\[(?<list>.*?)\][ \t]*(?:#[^\r\n]*)?\r?$")
+            if (-not $list.Success) { continue }
+            $items = ($list.Groups['list'].Value -split "`n" | ForEach-Object { ($_ -replace '#.*$', '').Trim() }) -join ' '
+            $values = @($items -split ',' | ForEach-Object {
+                $item = $_.Trim().Trim('"', "'", ' ', "`t", "`r", "`n")
+                if ($item) { $item }
+            })
+            if ($values.Count) {
+                $arrays[$key] = $values
+                if ($key -eq 'pkgs') { $sourceOk = $cand }
             }
-        )
-        if ($tryPkgs.Count -gt 0) {
-            $pkgs     = $tryPkgs
-            $sourceOk = $cand
-            break
         }
     }
-    if ($pkgs.Count -eq 0) {
-        throw "Cannot resolve [packages.windows].pkgs from any of: $($candidates -join ', '). Per operator SSOT directive 'ALL values source from the toml' there is no hardcoded fallback. Verify [packages.windows] section is intact in mios.toml (vendor copy at M:\usr\share\mios\mios.toml is canonical -- run 'mios pull' to refresh, or re-run the irm|iex one-liner)."
+    if (-not $arrays.ContainsKey('pkgs')) {
+        throw "Cannot resolve [packages.windows].pkgs from the host override or bootstrap catalog at $catalog."
     }
+    $pkgs = $arrays['pkgs']
     Log-Ok "[packages.windows] resolved $($pkgs.Count) package(s) from $sourceOk"
-    # No winget -> skip the winget loop entirely; the direct-download block below
-    # installs every tool. (winget present -> best-effort accelerator, gaps filled.)
     if (-not $haveWinget) { $pkgs = @() }
 
-    # SSOT: package-ID -> expected-bin map resolves through mios.toml
-    # [packages.windows].bin_map (pipe-separated "pkg-id|bin" strings)
-    # with vendor defaults baked here.
-    $_defaultBinMap = @(
-        'BurntSushi.ripgrep.MSI|rg',
-        'junegunn.fzf|fzf',
-        'jqlang.jq|jq',
-        'sharkdp.bat|bat',
-        'sharkdp.fd|fd',
-        'GitHub.cli|gh',
-        'fastfetch-cli.fastfetch|fastfetch',
-        'aristocratos.btop4win|btop',
-        'arndawg.tmux-windows|tmux',
-        'Microsoft.PowerShell|pwsh',
-        'JanDeDobbeleer.OhMyPosh|oh-my-posh'
-    )
-    $_binMapStrings = @(Get-MiosTomlValue -Section 'packages.windows' -Key 'bin_map' -Default $_defaultBinMap)
+    $_binMapStrings = @(Get-MiosTomlValue -Section 'packages.windows' -Key 'bin_map' -Default @($arrays['bin_map']))
     $pkgBinMap = @{}
     foreach ($_entry in $_binMapStrings) {
         $_parts = $_entry -split '\|', 2
@@ -427,15 +411,8 @@ function Install-MiosWindowsTools {
         $env:PATH  = (@($_machPath, $_userPath, $MiosBinDir) | Where-Object { $_ }) -join ';'
     } catch {}
 
-    # Final verification: which targeted binaries are on PATH now?
-    # NOTE: 'btop' is intentionally NOT in the default probe list -- on
-    # Windows, `btop` is a profile-defined function that dispatches to the
-    # dev VM's Linux btop (UNIFIED), not a Windows-side .exe. Probing for
-    # it here would falsely warn "NOT on PATH" because Get-Command in this
-    # bootstrap-time scope can't see the soon-to-be-installed pwsh
-    # function. Operators who DO want a Windows-native btop4win can add
-    # 'btop' to verify_probes via mios.html.
-    $_probes = @(Get-MiosTomlValue -Section 'packages.windows' -Key 'verify_probes' -Default @('fastfetch','rg','fzf','jq','gh','bat','fd','pwsh','oh-my-posh'))
+    # Verify the tools selected by the bootstrap catalog and any local override.
+    $_probes = @(Get-MiosTomlValue -Section 'packages.windows' -Key 'verify_probes' -Default @($arrays['verify_probes']))
     foreach ($probe in $_probes) {
         if (Get-Command $probe -ErrorAction SilentlyContinue) {
             Log-Ok ("verify: '{0}' is on PATH" -f $probe)
@@ -458,10 +435,13 @@ function Install-MiosWindowsTools {
     # divergent mios-bootstrap/src/btop hand-copies were RETIRED -- editing
     # btop now means editing mios.toml [btop] + re-running mios-sync-theme,
     # which refreshes Linux AND (via this stage) Windows from one source.
-    # Target [packages.windows].btop_config_dir via BTOP_CONFIG_DIR. The vendor
-    # value sits on the MiOS-owned data drive (per feedback_mios_m_drive_everything)
-    # not %APPDATA%; it resolves through the mios.toml overlay (Law 7).
-    $_btopDst = "$(Get-MiosTomlValue -Section 'packages.windows' -Key 'btop_config_dir' -Default 'M:\MiOS\btop')"
+    # Keep the bootstrap path as the default while honoring the operator's override.
+    $btopDefault = ''
+    if (Get-Command Get-MiosTomlValueFromLayers -ErrorAction SilentlyContinue) {
+        $btopDefault = Get-MiosTomlValueFromLayers -Layers $catalogLayers -Section 'packages.windows' -Key 'btop_config_dir' -Default ''
+    }
+    $_btopDst = [string](Get-MiosTomlValue -Section 'packages.windows' -Key 'btop_config_dir' -Default $btopDefault)
+    if (-not $_btopDst) { throw 'Missing [packages.windows].btop_config_dir in the bootstrap catalog.' }
     $_btopThemesDst = Join-Path $_btopDst 'themes'
     foreach ($_d in @($_btopDst, $_btopThemesDst)) {
         if (-not (Test-Path -LiteralPath $_d)) {

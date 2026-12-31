@@ -4,7 +4,8 @@
     "dockerfile": "Containerfile",
     "context": "..",
     "args": {
-      "MIOS_IDENTITY_USERNAME": "user"
+      "MIOS_IDENTITY_USERNAME": "user",
+      "MIOS_IMAGE_REF": "ghcr.io/mios-developer/mios:core"
     }
   },
   "init": true,
@@ -164,7 +165,7 @@
         "terminal.integrated.tabs.showActions": "never",
         "terminal.integrated.tabs.showActiveTerminal": "never",
         "terminal.integrated.letterSpacing": 0,
-        "terminal.integrated.customGlyphs": false,
+        "terminal.integrated.customGlyphs": true,
         "terminal.integrated.cursorBlinking": "never",
         "terminal.integrated.cursorStyle": "line",
         "terminal.integrated.cursorWidth": 1,
@@ -182,7 +183,17 @@
         "terminal.integrated.allowChords": false,
         "terminal.integrated.allowMnemonics": false,
         "terminal.integrated.commandsToSkipShell": [
-          "-workbench.action.toggleSidebarVisibility"
+          "-workbench.action.toggleSidebarVisibility",
+          "mios.home",
+          "mios.terminal",
+          "mios.newTerminal",
+          "runCommands",
+          "workbench.action.terminal.toggleTerminal",
+          "workbench.action.showCommands",
+          "workbench.action.quickOpen",
+          "workbench.action.findInFiles",
+          "workbench.view.explorer",
+          "workbench.view.scm"
         ],
         "npm.autoDetect": "off",
         "task.autoDetect": "off",
@@ -220,7 +231,9 @@
           "**/.git/objects/**": true
         },
         "dev.containers.dockerPath": "podman",
-        "dev.containers.dockerComposePath": "podman-compose"
+        "dev.containers.dockerComposePath": "podman-compose",
+        "terminal.integrated.fontFamily": "GeistMono Nerd Font Mono, monospace",
+        "mios.startInTerminal": false
       },
       "extensions": [
         "rust-lang.rust-analyzer",

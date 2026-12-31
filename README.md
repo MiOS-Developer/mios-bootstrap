@@ -1,282 +1,177 @@
-<!-- AI-hint: Entry point for the MiOS installation workflow; defines the interactive bootstrap that turns a bare Windows/Fedora host into a deployed MiOS image, the three-layer user-editable profile model, and the system-wide config + RAG knowledge it seeds. MiOS is an immutable bootc/OCI Fedora workstation that is also a local agentic AI OS; this repo is its front door and user-editable layer.
-     AI-related: /usr/share/mios/profile.toml, /etc/mios/ai/system-prompt.md, /usr/libexec/mios/mios-build-driver, /etc/mios/install.env, /etc/mios/profile.toml, mios-build-driver, mios-bootstrap, mios-dev, mios-build, mios-llm-light, MIOS_AI_ENDPOINT -->
-# mios-bootstrap
+<!-- AI-hint: Product overview for the MiOS bootstrap and operator-profile layer.
+     AI-related: etc/mios/profile.toml, field/MiOS-Field.sh, field/MiOS-Field.ps1, installation/mios-install.sh -->
 
-Interactive installer for MiOS, and the user-editable layer of its
-three-layer profile model. This is the **front door** to MiOS.
+# MiOS Bootstrap
 
-**What MiOS is.** MiOS is one thing built two ways at once: an immutable,
-bootc/OCI-shaped Fedora workstation (the whole OS is a single container
-image — boot it, `bootc upgrade` it like a `git pull`, `bootc rollback`
-it like a Ctrl-Z) that is *also* a local, self-replicating, agentic AI
-operating system. The same image that ships GNOME/Wayland, NVIDIA+ROCm+iGPU
-via CDI, KVM/libvirt with VFIO passthrough, and a k3s+Ceph cluster path
-also ships a full local agent stack behind one OpenAI-compatible endpoint.
+**The installer and operator-configuration front door to [MiOS](https://github.com/MiOS-Developer/MiOS).**
 
-**What this repo does in that whole.** The system image, FHS overlay,
-Containerfile, Quadlets, and architectural laws live in `mios.git`. This
-repo is the *user-facing entry surface*: it captures who you are (identity,
-keys, image tag) into a layered profile, merges `mios.git` into the system
-root (Phase-1 Total Root Merge), and hands off to the build pipeline that
-produces the OCI image the bootc lifecycle then carries forward. End to
-end: **bootstrap (this repo) → image build (`mios.git`) → bootc lifecycle
-on the host.** Nothing here owns runtime system files — it owns the *path
-in*.
+MiOS is a rebuildable Fedora-based workstation and local agentic operating system. Its bootc/OCI image brings the operating system, native desktop, system services and local AI stack together. MiOS Bootstrap is the companion project that prepares a compatible Windows or Linux host, captures operator preferences, stages deployment resources and hands off to the MiOS build and installation system.
 
-**Version:** v0.3.0
-**System repo:** <https://github.com/mios-dev/mios>
+The installer makes the same system approachable from a physical machine, a development environment or prepared media, without requiring the operator to maintain a separate set of system packages for each entry point.
 
-## Contents
+## What it provides
 
-- `install.sh` -- interactive Phase-0..4 orchestrator. Prompts for Linux
-  username, hostname, password, SSH key, GitHub PAT, and image tag --
-  everything defaults to `user` until the user overrides.
-- `etc/mios/profile.toml` -- user-editable profile (TOML) that overlays
-  the vendor defaults shipped by `mios.git` at
-  `/usr/share/mios/profile.toml`.
-- `etc/skel/.config/mios/{profile.toml,system-prompt.md}` (owned and
-  shipped by `mios.git`, not this repo) -- per-user templates seeded into every Linux user's home (uid ≥ 1000) by
-  `install.sh:seed_user_skel_for_all_accounts` and by `useradd -m` for
-  future users.
-- `system-prompt.md` -- host AI prompt redirector. Bootstrap deploys this
-  to `/etc/mios/ai/system-prompt.md`; the local agent stack loads it for
-  chat completions through the unified AI endpoint (`MIOS_AI_ENDPOINT`
-  — Architectural Law 5). Per-user
-  copies live at `~/.config/mios/system-prompt.md`.
-- `.env.mios` (deprecated, legacy) -- env-style user defaults; sourced
-  by `install.sh` after TOML layers so explicit TOML wins. Migrate to
-  `etc/mios/profile.toml`.
-- `usr/share/mios/knowledge/*` -- RAG knowledge graphs. At runtime these
-  are embedded (`nomic-embed-text`, served by the `mios-llm-light` lane)
-  and recalled from the PostgreSQL+pgvector agent datastore.
+| Component | Purpose |
+| --- | --- |
+| **Windows bootstrap** | Host prerequisites, Windows integration and the MiOS-DEV build environment. |
+| **Linux installation** | A canonical installer for Fedora-based hosts, with bootc and filesystem-overlay deployment modes. |
+| **MiOS Field** | A unified launcher for staging, installation, build, update, offline provisioning, live media, flashing and verification. |
+| **Operator profiles** | Layered TOML configuration for identity, locale, authentication preferences, desktop settings and image selection. |
+| **Development environments** | A checked-in MiOS devcontainer and shared developer tooling for compatible local and hosted development sessions. |
 
-## Install
+## How the projects fit together
 
-### Windows 11
+~~~text
+Operator
+  │
+  ├── MiOS Bootstrap ── host preparation & configuration
+  │      ├── Windows → MiOS-DEV
+  │      ├── Linux → canonical installer
+  │      └── MiOS Field → target-specific deployment
+  │
+  └── MiOS system repository ── build inputs & filesystem overlay
+         └── bootc/OCI image and supported deployment formats
+~~~
 
-**Canonical entry — `WinKey+R` → paste → Enter → accept UAC:**
+[MiOS](https://github.com/MiOS-Developer/MiOS) owns the system image, packages, native desktop, runtime services and canonical system configuration. Bootstrap owns the user-facing entry points and operator profile layer. MiOS-DEV is the Linux build environment; preparing a Windows host is distinct from building and activating an image inside that environment.
 
-```text
-powershell -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/mios-dev/mios-bootstrap/main/Get-MiOS.ps1 | iex"
-```
+## Get started
 
-That `irm | iex` shape is the entry contract. Run it from the Windows
-Run dialog, cmd.exe, or any PowerShell session — no pre-existing pwsh,
-no ExecutionPolicy override, no manual elevation needed.
+Installation changes the selected host. Review the entry scripts and [installation guide](usr/share/doc/mios-bootstrap/guides/bootstrap_install.md), back up existing data and select the intended target before starting.
 
-`Get-MiOS.ps1` handles everything end-to-end:
+### Windows
 
-1. **Self-cache-busts** on entry — Fastly's 5-min TTL on
-   `raw.githubusercontent.com` is invisible to you; every paste pulls
-   origin-fresh.
-2. **Two-pass self-elevation** — Pass 1 (user) installs Windows Terminal
-   + MiOS scheme, Geist Mono Nerd Font, oh-my-posh, fastfetch, and the
-   MiOS native-app shortcut on Desktop + Start Menu. Pass 2 (admin)
-   shrinks `C:\` and creates `M:\` at exactly 256 GB NTFS, installs
-   Podman Desktop, provisions the `MiOS-DEV` podman machine, and clones
-   `mios.git` + `mios-bootstrap` onto `M:\`.
-3. **Auto-chains** into `/usr/libexec/mios/mios-build-driver` inside
-   `MiOS-DEV` for the OCI build (Phase 6+: identity, OCI build, deploy).
+From the Windows Run dialog or PowerShell on a supported Windows host:
 
-`MiOS-DEV` is THE builder: every `podman build`, BIB run, and
-`bootc switch` happens inside it, and it runs every Quadlet container
-that ships in production. Windows is provisioning + handoff only.
+~~~powershell
+powershell -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/MiOS-Developer/mios-bootstrap/main/Get-MiOS.ps1 | iex"
+~~~
 
-**Equivalent shortcut: `mios.bat`** — `WinKey+R` → `mios.bat` (or double-
-click the file). The .bat invokes the same `irm | iex` one-liner above
-with cache-bust appended (`?cb=<unix-time>`); it self-elevates via cmd's
-`net session` probe instead of the script's two-pass dance. Either entry
-is valid; the `irm | iex` shape is the contract.
+[`Get-MiOS.ps1`](Get-MiOS.ps1) is the canonical Windows entry point. It checks prerequisites, uses the original operator token for user-level setup, requests elevation for machine preparation, refreshes the bootstrap checkout while preserving local modifications, and hands the selected installation mode to the bootstrap pipeline.
 
-After installation, the `MiOS` Start Menu app opens the launcher (Build,
-Enter Dev VM, Update, Dashboard, Configurator, Re-run Bootstrap, Open
-Install Root). `mios-build` from any MiOS terminal re-runs the OCI build
-inside the dev VM.
+For explicit stage selection, use a local checkout:
 
-Each interactive prompt auto-accepts the resolved-from-`mios.toml`
-default after **90 seconds** idle. Override with
-`$env:MIOS_PROMPT_TIMEOUT` (seconds; `0` waits forever, `1` is the
-fastest unattended setting).
+~~~powershell
+git clone https://github.com/MiOS-Developer/mios-bootstrap.git
+Set-Location mios-bootstrap
 
-One script -- all phases in sequence, fully idempotent:
+.\Get-MiOS.ps1 -BootstrapOnly
+# Or, on a provisioned builder:
+.\Get-MiOS.ps1 -BuildOnly
+# For the complete bootstrap and build pipeline instead:
+.\Get-MiOS.ps1 -FullBuild
+~~~
 
-1. Checks prerequisites (Git, WSL2, Podman Desktop)
-2. Creates `%LOCALAPPDATA%\Programs\MiOS\`, clones both repos
-3. Configures `%USERPROFILE%\.wslconfig` (memory/CPU/mirrored networking)
-4. Collects identity -- username, hostname, password (all default to `mios`, just press Enter)
-5. Writes identity into the WSL2 distro (`/etc/mios/install.env`)
-6. Registers in Add/Remove Programs and creates the **'MiOS'** Start Menu group
-7. Runs `just build` inside `podman-machine-default`
+The stage switches are alternatives, not a sequence. A normal launch uses the layered configuration's selected installation mode. An existing MiOS-DEV environment should be preserved; do not assume a bootstrap run is a reset or that it must recreate the system.
 
-Re-running is safe -- if the WSL2 distro already has the repo at `/`, it pulls
-the latest and goes straight to build with no prompts.
+### Fedora Linux
 
-Prerequisites: [Git](https://git-scm.com/download/win), [Podman Desktop](https://podman-desktop.io), WSL2 (`wsl --install`).
+The canonical entry point supports a fetched shell script:
 
-### Linux (Fedora bootc)
+~~~bash
+sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/MiOS-Developer/mios-bootstrap/main/install.sh)"
+~~~
 
-On any Fedora bootc-capable host (Fedora Server 41+ or Fedora bootc):
+For a reviewable checkout before installing:
 
-```bash
-# Canonical one-liner (legacy install.sh URL also works as a redirector):
-sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/mios-dev/mios-bootstrap/main/build-mios.sh)"
-```
+~~~bash
+git clone https://github.com/MiOS-Developer/mios-bootstrap.git
+cd mios-bootstrap
+# Review the selected configuration and entry script, then:
+sudo bash install.sh
+~~~
 
-Each interactive prompt auto-accepts the resolved-from-`mios.toml`
-default after **90 seconds** idle. Override with
-`MIOS_PROMPT_TIMEOUT=` (seconds; `0` waits forever, `1` is the fastest
-unattended setting).
+The Linux entry resolves the bootstrap checkout, validates its required files and delegates to MiOS Field's installer. The selected host and installation mode determine the underlying deployment path. `build-mios.sh` is a checkout-relative compatibility entry point, not the stand-alone fetched installer.
 
-The installer:
+### MiOS Field
 
-1. **Phase-0** -- preflight, profile-card load (three-layer overlay),
-   interactive identity capture (defaults from layered profile).
-2. **Phase-1** -- Total Root Merge: clone `mios.git` into `/`, copy
-   bootstrap overlays (`etc/`, `usr/`, `var/`) on top. This is the
-   load-bearing premise: **the repo root IS the deployed system root**,
-   so edits to `/` on a running host are edits to the source the next
-   `bootc upgrade` bakes.
-3. **Phase-2** -- build: `dnf install` from the `[packages]` SSOT in
-   `usr/share/mios/mios.toml` (FHS path) or
-   `bootc switch ghcr.io/mios-dev/mios:latest` (bootc path).
-4. **Phase-3** -- apply: `systemd-sysusers`, `systemd-tmpfiles`,
-   `daemon-reload`, services; create the bootstrap user; seed every
-   uid ≥ 1000 home from `/etc/skel/.config/mios/`.
-5. **Phase-4** -- reboot prompt.
+[MiOS Field](field/) provides corresponding entry points on Linux/WSL and Windows:
 
-### Hosted cloud dev session (devcontainer)
+~~~bash
+# From a bootstrap checkout, open the Linux Field menu.
+bash field/MiOS-Field.sh ""
+~~~
 
-To work on this repo from a hosted cloud devcontainer session: the host VM is a fixed Ubuntu image, and MiOS's one dev image (`MiOS/.devcontainer/Containerfile`, the same one `.devcontainer/devcontainer.json` builds) runs inside it, so the session matches the local devcontainer. Create the cloud devcontainer environment once, paste the setup script below into **Setup script**, configure the environment variables, and mark it as the default. The platform runs the script, snapshots the disk, and every later session starts from that snapshot.
+~~~powershell
+# From a bootstrap checkout, open the Windows Field menu.
+.\field\MiOS-Field.ps1
+~~~
 
-**Setup script.** It clones the dev-loop plugin to `/opt/dev-loop` and hands off to `cloud-fedora-setup.sh`. All the logic lives in that clone, so this text stays minimal, and it exits 0 so snapshot provisioning completes cleanly:
+The unified launcher supports operations such as:
 
-```bash
-#!/bin/bash
-# MiOS Fedora devcontainer environment + the dev-loop plugin in every session.
-export FEDORA_DEVCONTAINER_REPO=https://github.com/mios-dev/MiOS
+| Verb | Purpose |
+| --- | --- |
+| `stage` | Prepare or download deployment artifacts. |
+| `install` | Deploy to the selected supported target. |
+| `build` / `update` | Build from source or refresh an installation. |
+| `live` / `flash` | Prepare live media or write an explicitly selected device. |
+| `provision` / `verify` | Provision offline resources or verify artifacts. |
+| `wsl` / `import` | Import a WSL distribution (Windows entry point). |
+| `manual` | Open the associated manual surface. |
+
+Deployment targets and flags are defined in the shared [installer dispatcher](installation/README.md). On Linux, the dispatcher also provides a dry-run mode for resolving its command without performing the installation:
+
+~~~bash
+bash installation/mios-install.sh flash --dry-run
+~~~
+
+A dry run is not a completed flash or hardware test. Always verify artifact provenance and target identity before writing media.
+
+## Operator configuration
+
+Use the checked-in [operator profile](etc/mios/profile.toml) for the bootstrap-specific identity and preference layer, alongside the [system configuration reference](mios.toml).
+
+The MiOS profile model resolves defaults from three layers, highest precedence first:
+
+1. `~/.config/mios/profile.toml` — per-user preferences.
+2. `/etc/mios/profile.toml` — host preferences.
+3. `/usr/share/mios/profile.toml` — vendor defaults from the system image.
+
+The template includes account identity, timezone, keyboard layout, SSH-key policy, desktop preferences, the image reference and bootstrap mode. The default image reference is `ghcr.io/mios-dev/mios:latest`; change it through the applicable operator configuration when selecting a different release. Keep credentials out of checked-in configuration and use the installer’s supported interactive credential handling.
+
+The local AI endpoint is an operator setting used by the MiOS inference surface. The [system prompt](system-prompt.md) points to the canonical system prompt owned by MiOS; it is not a separate inference engine.
+
+## Development environments
+
+Open this project's [devcontainer configuration](.devcontainer/devcontainer.json) using a compatible devcontainer host. It uses the MiOS development environment and the repository's existing lifecycle configuration.
+
+For the hosted Claude Code cloud environment, the shared [Dev Loop environment guide](https://github.com/MiOS-Developer/-dev-loop/blob/main/skills/dev-loop/references/environment.md) documents the current setup. The canonical setup script is provided by [-dev-loop](https://github.com/MiOS-Developer/-dev-loop), rather than duplicated here.
+
+A hosted setup script can clone the Dev Loop tooling and invoke the shared Fedora setup:
+
+~~~bash
+#!/usr/bin/env bash
+set -e
+export FEDORA_DEVCONTAINER_REPO=https://github.com/MiOS-Developer/MiOS
 export FEDORA_DEVCONTAINER_FILE=.devcontainer/Containerfile
-# dev-loop plugin checkout at /opt/dev-loop
 if [ -d /opt/dev-loop/.git ]; then
-  git -C /opt/dev-loop pull -q --ff-only || true
+  git -C /opt/dev-loop pull --ff-only
 else
-  git clone -q --depth 1 https://github.com/mios-dev/-dev-loop /opt/dev-loop || true
+  git clone --depth 1 https://github.com/MiOS-Developer/-dev-loop.git /opt/dev-loop
 fi
-[ -f /opt/dev-loop/skills/dev-loop/scripts/env/cloud-fedora-setup.sh ] &&
-  bash /opt/dev-loop/skills/dev-loop/scripts/env/cloud-fedora-setup.sh
-exit 0
-```
+bash /opt/dev-loop/skills/dev-loop/scripts/env/cloud-fedora-setup.sh
+~~~
 
-**Environment variables**, set in the devcontainer environment configuration:
+Follow the environment guide for platform setup, runtime prerequisites and how to set the persistent `CLAUDE_CODE_PLUGIN_DIRS=/opt/dev-loop` environment variable where supported. The hosted session is a development environment, not a deployed bare-metal system.
 
-| Variable | Value | What it does |
-|---|---|---|
-| `FEDORA_DEVCONTAINER_REPO` | `https://github.com/mios-dev/MiOS` | Projection mode: the session's Fedora userspace is this repo's devcontainer, built unedited, so it is the one MiOS dev image. Unset, the script builds a generic Fedora image instead. |
-| `FEDORA_DEVCONTAINER_FILE` | `.devcontainer/Containerfile` | The Containerfile inside that repo. This is the default; setting it keeps the environment a complete record. |
-| `MIOS_AI_ENDPOINT` | `http://localhost:8700/v1` | OpenAI-compatible AI endpoint (Law 5) used by any OpenAI-API-compatible CLI client inside the devcontainer / MiOS-DEV (`ports.agent_pipe = 8700`, matching `.devcontainer/devcontainer.json`; distinct from the bootstrap/field `[ai].endpoint` default `http://localhost:8642/v1`, `ports.field_live_chat = 8642`). |
+## Repository guide
 
-Optional, same place:
+| Path | Responsibility |
+| --- | --- |
+| [`Get-MiOS.ps1`](Get-MiOS.ps1) | Windows bootstrap entry point |
+| [`install.sh`](install.sh) | Linux canonical entry point |
+| [`bootstrap.ps1`](bootstrap.ps1) / [`bootstrap.sh`](bootstrap.sh) | Bootstrap stage and compatibility entry points |
+| [`field/`](field/) | MiOS Field launchers and target adapters |
+| [`installation/`](installation/) | Shared provisioning and deployment dispatcher |
+| [`etc/mios/profile.toml`](etc/mios/profile.toml) | Operator profile template |
+| [`mios.toml`](mios.toml) | MiOS configuration reference |
+| [`.devcontainer/`](.devcontainer/) | Development environment configuration |
 
-| Variable | Default | What it does |
-|---|---|---|
-| `FEDORA_RUNTIME` | `auto` | `auto`, `podman` or `docker`. MiOS is Podman-native: `auto` takes podman when it is installed and Docker only where it is the sole runtime, which is this cloud VM. An explicit runtime that is missing logs an error and builds nothing. |
-| `FEDORA_SETUP_BUDGET_S` | `0` (never) | Defers the devcontainer lifecycle prebuild (`miosd`, the root overlay, `/opt/mios/bin`) once this many seconds of the setup have elapsed, so a slow run stays inside the platform's roughly 5-minute snapshot budget. A deferred prebuild is applied later, inside a session, with `bash /opt/dev-loop/skills/dev-loop/scripts/env/cloud-fedora-setup.sh --lifecycle`. A full run measured 452 s; start with `240` if the environment cache stops building. |
-| `FEDORA_DEVCONTAINER_REF` | the repo's default branch | Branch or tag of the repo to clone. |
-| `FEDORA_EXEC_USER` | `root` | The user container commands run as. The image's own account (MiOS: `[identity].username`, `user`) matches the devcontainer's. |
-| `FEDORA_PROVISION_HOST` | `1` | `0` skips provisioning the host VM tooling, which otherwise runs first. |
-| `FEDORA_REBUILD` | `0` | `1` forces an image rebuild even when one is cached. |
+## Documentation and licence
 
-What every session then has: `mios-dev <cmd>` and `fedora <cmd>` run inside the Fedora image at the same path as on the host, along with OpenAI-compatible CLI tools configured for `MIOS_AI_ENDPOINT` and the dev-loop workflow scripts under `/opt/dev-loop`. The script and every variable are owned by [-dev-loop](https://github.com/mios-dev/-dev-loop) (`skills/dev-loop/references/environment.md`); this copy is for the operator creating the environment.
+- [Installation guide](usr/share/doc/mios-bootstrap/guides/bootstrap_install.md)
+- [Unified installer reference](installation/README.md)
+- [MiOS system](https://github.com/MiOS-Developer/MiOS)
+- [Dev Loop environment integration](https://github.com/MiOS-Developer/-dev-loop/blob/main/skills/dev-loop/references/environment.md)
 
-## Offline / Air-Gapped and Proxy Support
-
-The MiOS bootstrap installer has built-in support for offline/air-gapped and proxied environments:
-- **System Proxy**: If your host is behind a system proxy, `Get-MiOS.ps1` (via `Invoke-WebRequest` / `Invoke-RestMethod` using `-UseBasicParsing`), `git` clones, and `winget` packages will respect the standard Windows system proxy settings.
-- **Offline Fallbacks**: When internet access is unavailable or limited, the installer automatically falls back to direct download/offline setups. For instance:
-  - If `winget` is missing or fails, a direct MSI/executable installation is attempted for prerequisites like Git and Podman CLI.
-  - Pre-seeded local packages and offline configuration are utilized where possible to minimize external network requests during initial provisioning.
-
-## Profile resolution
-
-Identity and tunables flow from one TOML with three layers, higher
-precedence first. This is the same SSOT mechanism (`mios.toml`) the rest
-of the system uses; the profile card is its identity slice.
-
-1. `~/.config/mios/profile.toml` -- per-user (seeded from
-   `/etc/skel/.config/mios/profile.toml`)
-2. `/etc/mios/profile.toml` -- host (this repo's editable copy)
-3. `/usr/share/mios/profile.toml` -- vendor defaults (mios.git)
-
-`install.sh:resolve_profile_layers` walks all three at install time and
-field-level overlays them into the runtime defaults. User-set fields
-in higher layers win. Empty strings do NOT override non-empty values
-below them (empty user TOML is the vendor-default state, not an error).
-
-## Defaults
-
-The shipped defaults are identical between `etc/mios/profile.toml`
-(this repo) and `/usr/share/mios/profile.toml` (mios.git). Edit
-`etc/mios/profile.toml` here, or `/etc/mios/profile.toml` on a deployed
-host, to override per-host. Edit `~/.config/mios/profile.toml` per user.
-
-**Defaults policy (project-wide invariant):** every boolean feature
-flag -- `[quadlets.enable]` entries, `[ai] enable_*`, `[network]
-allow_*`, `[bootstrap] install_packages` / `reboot_on_finish` -- ships
-`true`. The system never disables a component via static config; when
-a component is incompatible with the host, systemd `Condition*`
-directives on the underlying unit short-circuit it at boot/pre-boot.
-Operators can still set a flag to `false` to force-disable. See
-`INDEX.md` §5 in the system repo for the active gating table.
-
-| Field | Default |
-|---|---|
-| `[identity] username` | `mios` |
-| `[identity] hostname` | `mios` |
-| `[identity] fullname` | `'MiOS' User` |
-| `[identity] shell` | `/bin/bash` |
-| `[identity] groups` | `wheel,libvirt,kvm,video,render,input,dialout,docker` |
-| `[auth] ssh_key_type` | `ed25519` |
-| `[auth] ssh_key_action` | `generate` |
-| `[image] ref` | `ghcr.io/mios-dev/mios:latest` |
-| `[ai] endpoint` | `http://localhost:8642/v1` |
-
-`[ai] endpoint` is the **single OpenAI-compatible front door** (Law 5,
-UNIFIED-AI-REDIRECTS) that every agent, tool, and editor on a deployed
-host resolves to via `MIOS_AI_ENDPOINT`. It fronts the local inference
-lanes — the primary `mios-llm-light` lane (llama.cpp behind the
-[llama-swap](https://github.com/mostlygeek/llama-swap) proxy image on
-port key `llm_light` (`:8500`; Windows host `win_llm_light = 11450`), serving the everyday models *and* embeddings) plus the gated
-heavy GPU lanes — so the URL stays stable while the engine behind it can
-change. No vendor-cloud URLs ever appear; the lanes speak the
-OpenAI/Ollama-compatible API, which is the only addressable contract.
-
-Pressing Enter at any prompt accepts the resolved layered default.
-
-## What gets persisted
-
-- `/etc/mios/install.env` -- non-secret installation metadata (mode 0640)
-- `/etc/mios/profile.toml` -- user-edit overlay (writable; preserved across `bootc upgrade`)
-- `/etc/mios/ai/system-prompt.md` -- host AI prompt
-- `~/.config/mios/profile.toml` (per user) -- per-user overlay
-- `~/.config/mios/system-prompt.md` (per user) -- per-user AI prompt
-- `~mios/.ssh/id_ed25519` -- generated SSH key (mode 0600)
-- `~mios/.git-credentials` -- only if a GitHub PAT was provided (mode 0600)
-
-Passwords are piped to `chpasswd` and never written to disk in plaintext.
-
-## Idempotency
-
-Re-running the installer with the same answers updates rather than
-duplicates. Existing users are amended (not recreated); existing SSH
-keys are not overwritten by the `generate` path (use a different keypair
-name to layer). `seed_user_skel_for_all_accounts` re-runs every
-install -- every uid ≥ 1000 user gets the latest
-`~/.config/mios/{profile.toml,system-prompt.md}` content.
-
-Idempotency is the bootstrap-side mirror of the OS-side promise: the same
-inputs always reproduce the same deployed state, the same way the
-single-image bootc lifecycle reproduces the same OS on every host that
-pulls the ref.
-
-## License
-
-Apache-2.0. See `LICENSE`.
+Maintained by MiOS-DEV. Distributed under the [MIT License](LICENSE).

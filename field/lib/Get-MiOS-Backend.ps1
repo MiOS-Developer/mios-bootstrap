@@ -360,7 +360,7 @@ if ($Action -ne 'Default') {
 
     if ($Action -eq 'Configure') {
         # Same door, straight to the one SSOT editor: mios-install's `configure`
-        # target opens the MiOS Portal / configurator (:8640/configure, else the
+        # target opens the MiOS Portal / configurator (:8700/configure, else the
         # MiOS-DEV launcher, else the offline HTML).
         Write-Host "[*] Action: Configure. Fetching the repo and opening the MiOS configurator (Portal)..." -ForegroundColor Cyan
         $installer = Join-Path (Ensure-MiosBootstrapRepo) "installation\mios-install.ps1"
@@ -4467,7 +4467,7 @@ if (`$true) {
         }
         Write-Host (`$LT + (`$H * (`$WIDTH - 2)) + `$RT) -ForegroundColor Blue
         Write-Host (_Frame "  `$_esc[1m`$_esc[36mAI surface`$_esc[0m") -ForegroundColor Blue
-        `$_c_agent  = _ServiceCell -Name "Agent-Pipe"  -Port $(Get-MiosTomlValue -Section 'ports' -Key 'agent_pipe' -Default 8640) -Probe "/health"
+        `$_c_agent  = _ServiceCell -Name "Agent-Pipe"  -Port $(Get-MiosTomlValue -Section 'ports' -Key 'agent_pipe' -Default 8700) -Probe "/health"
         `$_c_herm   = _ServiceCell -Name "Hermes"      -Port $(Get-MiosTomlValue -Section 'ports' -Key 'hermes' -Default 8642) -Probe "/health"
         `$_c_pg     = _ServiceCell -Name "pgvector"    -Port $(Get-MiosTomlValue -Section 'ports' -Key 'pgvector' -Default 8432)
         `$_c_dash   = _ServiceCell -Name "Dash-AI"     -Port $(Get-MiosTomlValue -Section 'ports' -Key 'hermes_dashboard' -Default 8119)

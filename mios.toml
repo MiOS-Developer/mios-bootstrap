@@ -1614,6 +1614,7 @@ pkgs = [
     # ── Critical runtime / toolchain ─────────────────────────────
     "Git.Git",                       # git for clone + fetch + reset
     "Microsoft.PowerShell",          # pwsh 7 (trampoline target)
+    "chrisant996.Clink",             # native CMD prompt integration
     "Microsoft.WSL",                 # Windows Subsystem for Linux 2
     "Microsoft.WindowsTerminal",     # WT (also installed earlier; idempotent)
     "7zip.7zip",                     # archive support
@@ -1629,6 +1630,8 @@ pkgs = [
     "aristocratos.btop4win",         # btop (Windows port)
     "arndawg.tmux-windows",          # native tmux for Windows (terminal multiplexer)
     "fastfetch-cli.fastfetch",       # fastfetch
+    "Anchore.Syft",                  # syft (CycloneDX / SPDX SBOM generator)
+    "Tailscale.Tailscale",           # the machine's tailnet node (its MiOS-DEV guest has none)
 ]
 
 # Post-install PATH verification probes -- the binaries build-mios.ps1's
@@ -1648,7 +1651,8 @@ verify_probes = [
     "bat",
     "fd",
     "pwsh",
-    "oh-my-posh"
+    "oh-my-posh",
+    "syft"
 ]
 
 # Package-ID to expected-binary mapping for packages whose winget ID differs from the command name.

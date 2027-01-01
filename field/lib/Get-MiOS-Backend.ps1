@@ -4793,9 +4793,12 @@ function mios-mini {
 }
 
 function mios-mon {
-    `$py = if (Test-Path "`$env:LOCALAPPDATA\Programs\Python\Python314\python.exe") { "`$env:LOCALAPPDATA\Programs\Python\Python314\python.exe" } else { "python.exe" }
-    `$mon = if (Test-Path "C:\MiOS\usr\libexec\mios\mios-mon.py") { "C:\MiOS\usr\libexec\mios\mios-mon.py" } else { "M:\usr\libexec\mios\mios-mon.py" }
-    & `$py `$mon @Args
+    `$bins = @(`$env:MIOS_NATIVE_BIN, "`$env:SystemDrive\MiOS\bin", "`$env:LOCALAPPDATA\MiOS\bin") | Where-Object { `$_ }
+    # mios-mon.ps1 stands in until the program is installed: it asks the MiOS distro when that runs.
+    `$mon = 'mios-mon.exe', 'mios-mon.ps1' | ForEach-Object { `$name = `$_; `$bins | ForEach-Object { Join-Path `$_ `$name } } |
+        Where-Object { Test-Path -LiteralPath `$_ -PathType Leaf } | Select-Object -First 1
+    if (`$mon) { & `$mon @Args; return }
+    Write-Host "  [!] MiOS monitor is not installed yet (`$(`$bins[0])\mios-mon.exe)." -ForegroundColor Yellow
 }
 
 function mios-monitor {

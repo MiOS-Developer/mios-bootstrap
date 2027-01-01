@@ -265,15 +265,22 @@ try {
     $profile = Get-FixtureFieldProfile -FieldAst $fieldAst -WindowsRefreshBlock $windowsRefreshBlock
     $profileAst = Read-Ast -Text $profile -Context 'rendered Field profile'
     $monitor = Definition $profileAst 'mios-mon'
-    $assignments = @($monitor.FindAll({ param($node)
-        $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -in @('$py', '$mon')
-    }, $true))
     $launches = @($monitor.FindAll({ param($node)
-        $node -is [Management.Automation.Language.CommandAst] -and $node.CommandElements.Count -eq 3 -and
-        $node.CommandElements[0].Extent.Text -eq '$py' -and $node.CommandElements[1].Extent.Text -eq '$mon' -and
-        $node.CommandElements[2].Extent.Text -eq '@Args'
+        $node -is [Management.Automation.Language.CommandAst] -and $node.CommandElements.Count -eq 2 -and
+        $node.CommandElements[0].Extent.Text -eq '$mon' -and $node.CommandElements[1].Extent.Text -eq '@Args'
     }, $true))
-    Check ($assignments.Count -eq 2 -and $launches.Count -eq 1) 'the generated monitor launcher retains runtime paths and forwards its arguments'
+    Check ($launches.Count -eq 1 -and $monitor.Extent.Text -match 'mios-mon\.exe' -and
+        $monitor.Extent.Text -match '\$env:MIOS_NATIVE_BIN' -and $monitor.Extent.Text -notmatch 'python') 'the generated monitor launcher finds the installed program and forwards its arguments'
+    $nativeBin = Join-Path $scratch 'native-bin'; $null = New-Item -ItemType Directory -Path $nativeBin
+    & {
+        $env:MIOS_NATIVE_BIN = $nativeBin
+        . ([scriptblock]::Create($monitor.Extent.Text))
+        $without = "$(mios-mon --mini 6>&1)"
+        Set-Content -LiteralPath (Join-Path $nativeBin 'mios-mon.ps1') -Value '"ran $args"'
+        $with = "$(mios-mon --mini 6>&1)"
+        $env:MIOS_NATIVE_BIN = $null
+        Check ($without -match 'not installed yet' -and $with -eq 'ran --mini') 'the monitor launcher says when nothing is installed and runs what is'
+    }
     $dashboard = Definition $profileAst 'mios-dash'
     $live = @($dashboard.Body.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'Live' })
     $commands = @($dashboard.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] }, $true))

@@ -65,7 +65,7 @@ if (Test-Path $target) {
 
 # Running piped via irm | iex -- $PSScriptRoot is empty or build-mios.ps1 missing.
 # Fetch canonical Get-MiOS.ps1 from the same branch and dot-source it.
-$url = "https://raw.githubusercontent.com/mios-dev/mios-bootstrap/main/Get-MiOS.ps1"
+$url = "https://raw.githubusercontent.com/mios-developer/mios-bootstrap/main/Get-MiOS.ps1"
 $src = $null
 for ($_a = 1; $_a -le 3; $_a++) {
     try {

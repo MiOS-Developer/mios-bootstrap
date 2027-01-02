@@ -30,4 +30,4 @@ fi
 
 # Fetch the complete install resolver, which obtains the selected full checkout;
 # fetching only MiOS-Field.sh loses its required library and installer.
-curl -fsSL "https://raw.githubusercontent.com/mios-dev/mios-bootstrap/main/install.sh" | bash -s -- "$@"
+curl -fsSL "https://raw.githubusercontent.com/mios-developer/mios-bootstrap/main/install.sh" | bash -s -- "$@"

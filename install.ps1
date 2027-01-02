@@ -9,7 +9,7 @@ $ErrorActionPreference = "Stop"
 
 $fieldPath = Join-Path $PSScriptRoot "field\MiOS-Field.ps1"
 if (-not (Test-Path $fieldPath)) {
-    $url = "https://raw.githubusercontent.com/mios-dev/mios-bootstrap/main/field/MiOS-Field.ps1"
+    $url = "https://raw.githubusercontent.com/mios-developer/mios-bootstrap/main/field/MiOS-Field.ps1"
     Invoke-RestMethod $url | Invoke-Expression
 }
 
